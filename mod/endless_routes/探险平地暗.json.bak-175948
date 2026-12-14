@@ -1,0 +1,52 @@
+{
+ "map": "探险平地暗",
+ "created": "2026-12-10 15:05:47",
+ "duration_s": 7.62,
+ "events": [
+  {
+   "t": 1250,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 1405,
+   "type": "down",
+   "key": "shift"
+  },
+  {
+   "t": 5937,
+   "type": "up",
+   "key": "w"
+  },
+  {
+   "t": 5952,
+   "type": "up",
+   "key": "shift"
+  },
+  {
+   "t": 6437,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 6952,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 6968,
+   "type": "up",
+   "key": "a"
+  },
+  {
+   "t": 7375,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 7625,
+   "type": "up",
+   "key": "w"
+  }
+ ]
+}

@@ -1,0 +1,692 @@
+{
+ "map": "探险平地",
+ "created": "2026-12-10 18:01:59",
+ "duration_s": 11.94,
+ "events": [
+  {
+   "t": 1437,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 1937,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 1968,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2000,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2031,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2062,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2093,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2125,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2156,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2187,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2218,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2250,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2281,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2312,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2343,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2359,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2389,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2422,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2452,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2484,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2514,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2547,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2577,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2609,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2639,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2672,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2702,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2734,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2764,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2797,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2827,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2859,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2889,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2922,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2952,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 2984,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3014,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3031,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3062,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3093,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3125,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3156,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3187,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3218,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3250,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3281,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3312,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3343,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3375,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3406,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3437,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3468,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3500,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3531,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3562,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3593,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3625,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3656,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3687,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3718,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3750,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3781,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3812,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3843,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3875,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3906,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3937,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 3968,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4000,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4031,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4062,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4093,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4125,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4139,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4172,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4202,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4234,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4264,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4297,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4327,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4359,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4389,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4422,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4452,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4484,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4514,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4547,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4577,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4609,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4639,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4672,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4702,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4734,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4764,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4797,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4827,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4843,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4875,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4906,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4937,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 4968,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5000,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5031,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5062,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5093,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5125,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5156,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5187,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5218,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5250,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5281,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5312,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5343,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5375,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5406,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5437,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5468,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5500,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5514,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5547,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5577,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5609,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 5625,
+   "type": "down",
+   "key": "space"
+  },
+  {
+   "t": 5781,
+   "type": "up",
+   "key": "space"
+  },
+  {
+   "t": 6500,
+   "type": "down",
+   "key": "space"
+  },
+  {
+   "t": 6593,
+   "type": "up",
+   "key": "space"
+  },
+  {
+   "t": 7750,
+   "type": "down",
+   "key": "space"
+  },
+  {
+   "t": 7797,
+   "type": "up",
+   "key": "space"
+  },
+  {
+   "t": 10687,
+   "type": "up",
+   "key": "w"
+  },
+  {
+   "t": 10797,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 11312,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 11343,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 11375,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 11406,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 11406,
+   "type": "up",
+   "key": "a"
+  },
+  {
+   "t": 11484,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 11937,
+   "type": "up",
+   "key": "w"
+  }
+ ]
+}

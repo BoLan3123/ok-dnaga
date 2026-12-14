@@ -1,0 +1,72 @@
+{
+ "map": "探险平地",
+ "created": "2026-12-10 11:55:29",
+ "duration_s": 8.84,
+ "events": [
+  {
+   "t": 1563,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 1750,
+   "type": "down",
+   "key": "shift"
+  },
+  {
+   "t": 4890,
+   "type": "down",
+   "key": "space"
+  },
+  {
+   "t": 4921,
+   "type": "up",
+   "key": "shift"
+  },
+  {
+   "t": 4952,
+   "type": "up",
+   "key": "space"
+  },
+  {
+   "t": 6313,
+   "type": "up",
+   "key": "w"
+  },
+  {
+   "t": 7359,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 7875,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 7905,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 7921,
+   "type": "down",
+   "key": "a"
+  },
+  {
+   "t": 7952,
+   "type": "up",
+   "key": "a"
+  },
+  {
+   "t": 8655,
+   "type": "down",
+   "key": "w"
+  },
+  {
+   "t": 8844,
+   "type": "up",
+   "key": "w"
+  }
+ ]
+}

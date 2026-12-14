@@ -1,0 +1,550 @@
+# -*- coding: utf-8 -*-
+"""自动无尽扼守（2026-12-10 新任务）。
+
+流程（用户 12-10 口述定案）：
+    夜航手册选中「扼守/无尽」→ 确认选择进图
+    → 局内左上任务文本「前往目标点」= 未到目标 → 持续 W 前进+跳跃
+    → 文本变「保护探险家…」= 到达防御点 → 按键宏放技能打怪
+    → 打完一轮弹「行动抉择」→ 点「继续挑战」进下一轮（移动+战斗）
+    → 打满「每局轮次」→ 点「撤离」→ 委托完成点「再次进行」→ 下一局循环
+
+输入通道：移动/技能全部走框架 send_key（PostMessage 后台消息，纯单键）。
+复用 CommissionsTask 共享助手：行动抉择继续/撤离、再次进行、密函轮盘、
+放弃挑战、任务界面识别——与自动驱离同源骨架。
+"""
+import os
+import re
+import time
+
+import cv2
+from qfluentwidgets import FluentIcon
+
+from ok import Logger, TaskDisabledException, Box
+from src.tasks.DNAOneTimeTask import DNAOneTimeTask
+from src.tasks.CommissionsTask import CommissionsTask, Mission
+from src.tasks.BaseCombatTask import BaseCombatTask
+
+logger = Logger.get_logger(__name__)
+
+SLOTS = 4
+KEY_OPTIONS = ['不使用', 'Q', 'W', 'E', 'R', 'F', 'Space', '1', '2', '3', '4', 'Shift', 'Tab']
+
+# 左上任务追踪文本区（1600x900 基准：扼守 当前轮次 / 前往目标点 / 保护探险家 欧兹波茨）
+TASK_TEXT_FRAC = (0.01, 0.27, 0.30, 0.42)   # (x0, y0, x1, y1) 相对帧比例
+
+# 「保护目标」黄标 + 距离数字（18:54 用户 1600x900 截图实测）：
+# 黄标带「保护目标」文字浮在目标上方，距离数字「N米」在其正下方，越近越靠上——
+# 11米时数字中心 ≈ (884,476)，4米时 ≈ (892,420)，标牌一般在屏幕中央附近。
+# 搜索区 0.15~0.85 × 0.15~0.80（用户定案：X/Y 都放宽）：黄标随距离/视角在中央区域浮动；
+# 排除区：顶部「目标 371/613207」血条 y<140（0.15*900=135 以内基本不含）、
+# 右侧掉落列表 x≥1290、底部技能栏 y>720
+PROTECT_MARKER_FRAC = (0.15, 0.15, 0.85, 0.80)
+MARKER_DIST_RE = re.compile(r'^(\d+(?:\.\d+)?)\s*米$')
+
+
+class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.icon = FluentIcon.FLAG
+        self.name = "自动无尽扼守"
+        self.description = ("全自动；OCR 判定「前往目标点」持续移动，到达「保护探险家」后按键宏放技能，"
+                            "打满每局轮次点撤离，再次进行循环；可挂后台")
+        self.group_name = "全自动"
+        self.group_icon = FluentIcon.CAFE
+
+        self.setup_commission_config()
+        self.setup_mission_start_config()
+        # 隐藏与本任务无关/语义重复的共享配置（与自动驱离同款处理）：
+        # 「轮次」与「每局轮次」重复；「超时时间」由「每轮超时秒」替代
+        for key in ("随机游走", "挂机模式", "开局向前走", "轮次", "超时时间"):
+            self.default_config.pop(key, None)
+            self.config_description.pop(key, None)
+            self.config_type.pop(key, None)
+
+        self.default_config['每局轮次'] = 15
+        self.config_description['每局轮次'] = '每局打多少轮后点撤离重开（每轮=移动+防守战+行动抉择）'
+        self.default_config['刷几局'] = 0
+        self.config_description['刷几局'] = '刷多少局后停止；0 = 无限循环刷'
+        self.default_config['每轮超时秒'] = 150.0
+        self.config_description['每轮超时秒'] = '单轮（移动+防守）超过此秒数判定卡死，放弃本局重开'
+        self.default_config['进关延迟秒'] = 2.0
+        self.config_description['进关延迟秒'] = '进入关卡后先等几秒再开始移动（角色落地需要时间）'
+        self.default_config['到达距离米'] = 4.0
+        self.config_description['到达距离米'] = ('到达防御点后继续贴近目标，距离小于该值(米)才停（'
+                                                 '游戏文本切「保护探险家」时通常还有 7-8 米）；0=不贴近')
+        self.default_config['跳跃间隔秒'] = 1.5
+        self.config_description['跳跃间隔秒'] = '移动途中跳跃间隔秒（0=不跳，遇障碍可调小）'
+        for i in range(1, SLOTS + 1):
+            self.default_config[f'技能{i}'] = 'Q' if i == 1 else '不使用'
+            self.default_config[f'技能{i}.释放频率'] = 5.0
+            self.default_config[f'技能{i}.按几次'] = 0
+            self.config_description[f'技能{i}.释放频率'] = '到达防御点后每几秒按一次'
+            self.config_description[f'技能{i}.按几次'] = '0=一直循环按；N=本局只按 N 次'
+            self.config_type[f'技能{i}'] = {'type': 'drop_down', 'options': KEY_OPTIONS}
+
+        self.action_timeout = 20
+
+        # 运行态
+        self.completed_levels = 0     # 已完成局数
+        self.round_done = 0           # 本局已打完的轮次（行动抉择出现计 1）
+        self._phase = None            # 当前阶段：move / protect
+        self._round_start = 0.0       # 本轮开始时刻（超时看门狗）
+        self._armed = False           # 技能延迟是否已武装
+        self._pressed = [0] * SLOTS
+        self._next_time = [0.0] * SLOTS
+        self._last_jump = 0.0
+        self._result_counted = False
+        self._keep_state = False       # True=轮次过渡中：保留轮次计数与技能配额
+        self._dialog_latched = False   # 行动抉择弹窗存续锁存（防同一弹窗重复计数）
+        # 到达后贴近目标（距离 refinement）运行态
+        self._approach_done = False    # 贴近是否已结束（达成/超时/越过即置位）
+        self._refine_started = 0.0     # 贴近开始时刻
+        self._refine_min = None        # 贴近期间见过的最近距离（防走过头）
+        self._refine_last_seen = 0.0   # 最近一次读到距离的时刻
+        self._stuck_count = 0          # 未知界面连续等待计数（每 ~20 秒 +1）
+
+    # ------------------------------------------------------------------
+    def run(self):
+        DNAOneTimeTask.run(self)
+        self.move_mouse_to_safe_position(save_current_pos=False)
+        self.set_check_monthly_card()
+        try:
+            return self.do_run()
+        except TaskDisabledException:
+            raise
+        except Exception as e:
+            logger.error("AutoEndlessHold error", e)
+            raise
+
+    def init_all(self):
+        """新一局：轮次/阶段/技能槽全部复位。"""
+        self.round_done = 0
+        self._phase = None
+        self._round_start = 0.0
+        self._armed = False
+        self._result_counted = False
+        self._pressed = [0] * SLOTS
+        self._next_time = [0.0] * SLOTS
+        self.runtime_state = {"start_time": 0}
+        self._mission_started = False
+        self._dialog_latched = False
+        self._reset_approach()
+
+    def _reset_approach(self):
+        self._approach_done = False
+        self._refine_started = 0.0
+        self._refine_min = None
+        self._refine_last_seen = 0.0
+        self._stuck_count = 0
+
+    def _dump_unknown_frame(self):
+        """未知界面卡住时留证据：存整帧到 logs/hold_debug/ + 全屏 OCR 文本入日志。
+
+        （18:24~18:41 实证：放弃本局后游戏停在脚本不认识的界面，主循环空转
+        17 分钟无法自愈——先拿事实再修，证据帧用于复盘是哪张界面。）"""
+        tag = time.strftime('%H%M%S')
+        try:
+            frame = self.frame
+            if frame is not None:
+                d = os.path.join('logs', 'hold_debug')
+                os.makedirs(d, exist_ok=True)
+                cv2.imwrite(os.path.join(d, f'unknown_{tag}.png'), frame)
+        except Exception as e:
+            self.log_warning(f'诊断帧保存失败：{e}')
+        try:
+            hits = self.ocr()
+            texts = ' | '.join((getattr(h, 'name', '') or '') for h in hits[:30])
+            self.log_info(f'未知界面OCR: {texts}')
+        except Exception as e:
+            self.log_warning(f'未知界面OCR失败：{e}')
+
+    def _task_text_box(self):
+        """左上任务追踪文本区的相对比例框（分辨率自适应）。"""
+        h, w = self.frame.shape[:2]
+        x0, y0, x1, y1 = TASK_TEXT_FRAC
+        return Box(int(w * x0), int(h * y0), int(w * (x1 - x0)), int(h * (y1 - y0)),
+                   0, 'hold_task_text')
+
+    def _ocr_task_text(self, keyword):
+        """OCR 左上任务文本区，命中关键词返回命中结果，未命中返回 None。"""
+        box = self._task_text_box()
+        try:
+            hits = self.ocr(box=box, match=re.compile(keyword), threshold=0.7)
+        except Exception:
+            return None
+        if hits:
+            return hits[0] if isinstance(hits, list) else hits
+        return None
+
+    def _slot_configs(self):
+        slots = []
+        for i in range(1, SLOTS + 1):
+            key = str(self.config.get(f'技能{i}', '不使用')).strip().lower()
+            interval = float(self.config.get(f'技能{i}.释放频率', 5.0))
+            count = int(self.config.get(f'技能{i}.按几次', 0))
+            if key and key != '不使用':
+                slots.append((key, max(0.0, interval), count))
+        return slots
+
+    def _fire_skill_slots(self):
+        now = time.time()
+        for i, (key, interval, count) in enumerate(self._slot_configs()):
+            if count > 0 and self._pressed[i] >= count:
+                continue
+            if now >= self._next_time[i]:
+                self.send_key(key)
+                self._pressed[i] += 1
+                if interval > 0:
+                    self._next_time[i] = now + interval
+
+    def _move_forward(self):
+        """朝目标点前进：W 脉冲 + 定时跳跃（后台消息单键，可挂后台）。"""
+        self.send_key('w', down_time=0.45)
+        gap = max(0.0, float(self.config.get('跳跃间隔秒', 1.5)))
+        if gap > 0 and time.time() - self._last_jump >= gap:
+            self.send_key('space')
+            self._last_jump = time.time()
+
+    def _ocr_button(self, keyword, frac_box):
+        """在指定比例区域内 OCR 找按钮文字，返回可点击的 Box，未找到返回 None。"""
+        h, w = self.frame.shape[:2]
+        x0, y0, x1, y1 = frac_box
+        box = Box(int(w * x0), int(h * y0), int(w * (x1 - x0)), int(h * (y1 - y0)),
+                  0, f'ocr_btn_{keyword}')
+        try:
+            hits = self.ocr(box=box, match=re.compile(keyword), threshold=0.7)
+        except Exception:
+            return None
+        if hits:
+            return hits[0] if isinstance(hits, list) else hits
+        return None
+
+    def _handle_round_dialog(self):
+        """行动抉择：弹窗出现=本轮打完。轮次未满点「继续挑战」，打满点「撤离」。
+
+        计数口径修正（20:07 实测）：弹窗出现即代表已完成一轮，先自增再判断，
+        否则会多打一轮（打满 3 轮时实际打了 4 轮才撤离）。
+        存续期防重复计数（12-11 00:11 日志+用户截图实证）：点完「继续挑战」后
+        弹窗残留 ~2 秒才淡出，残留期每帧检测都命中 → 同一弹窗重复 +1（脚本
+        计 94 轮时游戏实际才 57 波）。改为跳变沿计数：只认弹窗「从无到有」的
+        第一次检测；同一弹窗存续期只补点不计数。
+        """
+        retreat = self.find_action_dialog_retreat()
+        cont = self.find_action_dialog_continue()
+        if not retreat and not cont:
+            self._dialog_latched = False
+            return False
+        limit = int(self.config.get('每局轮次', 15))
+        # 同一弹窗还挂着（已计过数）：只补点防点击没生效，不再 +1
+        if self._dialog_latched:
+            if self.round_done >= limit:
+                target = retreat or self._ocr_button('撤离', (0.20, 0.68, 0.55, 0.85))
+                if target:
+                    self.click_box(target, after_sleep=1.5)
+            elif cont:
+                self.click_box(cont, after_sleep=1.5)
+            return True
+        self._dialog_latched = True
+        self.round_done += 1
+        if self.round_done >= limit:
+            self.log_info(f'已打满 {limit} 轮，点「撤离」')
+            self._keep_state = False   # 撤离后=新的一局，下次完整重置
+            self._round_start = 0.0    # 看门狗清零（14:01 日志实证：点撤离后
+            # in_team 还有几秒 True，旧计时到点会在结算过渡期误触发放弃流程，
+            # 把结算页的「退出委托」点了而非「再次进行」）
+            # 模板优先，OCR 兜底（20:16 实测：撤离模板在第 3 轮弹窗上不匹配）
+            target = retreat or self._ocr_button('撤离', (0.20, 0.68, 0.55, 0.85))
+            if target:
+                self.click_box(target, after_sleep=1.5)
+            else:
+                self.log_warning('「撤离」按钮未找到（模板+OCR 均未命中），等待下轮识别')
+            return True
+        if cont:
+            self._keep_state = True
+            self.log_info(f'第 {self.round_done} 轮完成，点「继续挑战」进入下一轮'
+                          f'（目标 {limit} 轮）')
+            self.click_box(cont, after_sleep=1.5)
+            self._phase = None
+            self._round_start = 0.0
+            return True
+        # 轮次未满但只有撤离可见（继续挑战未识别）：点撤离兜底防卡死
+        self.log_warning(f'第 {self.round_done} 轮完成但未识别「继续挑战」，点「撤离」防卡死')
+        self._keep_state = False
+        self._round_start = 0.0    # 同上：撤离后看门狗清零，防结算过渡期误触发
+        self.click_box(retreat, after_sleep=1.5)
+        return True
+
+    def _task_text_hits(self):
+        """OCR 左上任务文本区原始结果（不过滤），用于读距离数字。"""
+        box = self._task_text_box()
+        try:
+            hits = self.ocr(box=box, threshold=0.5)
+        except Exception:
+            return []
+        if not hits:
+            return []
+        return hits if isinstance(hits, list) else [hits]
+
+    def _marker_box(self):
+        """「保护目标」黄标搜索区的相对比例框（分辨率自适应）。"""
+        h, w = self.frame.shape[:2]
+        x0, y0, x1, y1 = PROTECT_MARKER_FRAC
+        return Box(int(w * x0), int(h * y0), int(w * (x1 - x0)), int(h * (y1 - y0)),
+                   0, 'protect_marker')
+
+    def _read_protect_distance(self):
+        """读「保护目标」黄标下方的距离数字（米），读不到返回 None。
+
+        标牌与数字是两个 OCR 框：优先取与「保护目标」标签最近的 N米 框，
+        无标签时取区域内唯一的 N米 读数兜底。"""
+        try:
+            hits = self.ocr(box=self._marker_box(), threshold=0.5)
+        except Exception:
+            return None
+        if not hits:
+            return None
+        if not isinstance(hits, list):
+            hits = [hits]
+        label = None
+        dists = []
+        for h in hits:
+            name = (getattr(h, 'name', '') or '').strip()
+            cx, cy = h.x + h.width / 2, h.y + h.height / 2
+            if '保护目标' in name:
+                label = (cx, cy)
+            m = MARKER_DIST_RE.match(name)
+            if m:
+                dists.append((cx, cy, float(m.group(1))))
+        if not dists:
+            return None
+        if label is None:
+            return min(dists, key=lambda d: d[2])[2]
+        cx, cy = label
+        return min(dists, key=lambda d: (d[0] - cx) ** 2 + (d[1] - cy) ** 2)[2]
+
+    def _refine_approach(self):
+        """到达防御点后继续贴近：黄标距离 > 「到达距离米」时继续 W 脉冲。
+
+        保护目标位置固定（用户 23:12 定案：第一波站稳后全程不用动）。
+        铁律：**读不到距离数字绝不移动**——23:02 实证轮 5-9 黄标不渲染数字，
+        旧逻辑宽限期内盲走 W 累计把角色推出 ~40 米（用户看到"跑出去"），
+        第 10 波才又追回来。只有读到数字且 >阈值才走；越过后 2 米即停防走过头。
+        """
+        if self._approach_done:
+            return
+        limit = float(self.config.get('到达距离米', 4.0))
+        if limit <= 0:   # 0=不贴近，保持旧行为
+            self._approach_done = True
+            return
+        now = time.time()
+        if self._refine_started == 0.0:
+            self._refine_started = now
+            self._refine_last_seen = now   # 首帧先给宽限，否则 now-0>3 会立即误判「读不到」
+        dist = self._read_protect_distance()
+        if dist is not None:
+            self._refine_last_seen = now
+            if self._refine_min is None or dist < self._refine_min:
+                self._refine_min = dist
+                if dist > limit:
+                    self.log_info(f'目标距离 {dist:g} 米，开始贴近（目标 ≤{limit:g} 米）')
+            if dist <= limit:
+                self._approach_done = True
+                self.log_info(f'已贴近目标（距离 {dist:g} 米 ≤ {limit:g} 米），停止移动开始挂机')
+                return
+            if dist > self._refine_min + 2:
+                self._approach_done = True
+                self.log_warning(f'贴近移动越过最近点（最近 {self._refine_min:g} 米，'
+                                 f'当前 {dist:g} 米），停止移动防走出范围')
+                return
+            self._move_forward()
+            return
+        # 距离读不到：黄标与任务关键词都消失（新一轮/界面切换）→ 立即结束贴近
+        hits = self._task_text_hits()
+        if not any(('目标点' in (getattr(h, 'name', '') or '')
+                    or '探险家' in (getattr(h, 'name', '') or '')
+                    or '保护目标' in (getattr(h, 'name', '') or '')) for h in hits):
+            self._approach_done = True
+            return
+        # 读不到距离：**原地防守，绝不盲走**（23:02 实证：黄标常不渲染数字，
+        # 盲走 W 会把角色推离固定目标）。宽限 10 秒后本波放弃贴近；
+        # 数字稍后才渲染也没关系，下一帧读到会继续走
+        if now - self._refine_last_seen > 10.0:
+            self._approach_done = True
+            self.log_info('目标距离未读到，原地防守（不盲走）')
+            self._dump_unknown_frame()
+            return
+
+    def _hold_text_visible(self):
+        """左上任务文本区可见扼守关键词 = 局内（比 in_team 模板更稳的局内信号）。
+
+        12-14 00:02 证据帧实证：第 54~56 波高强度特效下 in_team() 持续误判
+        False（lv_text/ultimate 模板失配），主循环把局内当未知界面干等 7 分钟，
+        技能宏停摆。任务追踪文本「扼守/保护探险家/击败场上剩余敌人」只在局内
+        存在，OCR 命中即可靠判定局内。
+        """
+        for h in self._task_text_hits():
+            t = getattr(h, 'name', '') or ''
+            if '扼守' in t or '探险家' in t or '击败' in t:
+                return True
+        return False
+
+    def _handle_hold_phase(self):
+        """局内阶段机：移动 → 到达防御 → 技能挂机；含每轮超时看门狗。"""
+        if self._round_start == 0:
+            self._round_start = time.time()
+        timeout = float(self.config.get('每轮超时秒', 150.0))
+        if time.time() - self._round_start > timeout:
+            self.log_warning(f'本轮超过 {timeout:.0f} 秒未完成，放弃本局重开')
+            self._round_start = time.time()
+            # 不用共享 give_up_mission（阻塞等详情页 60 秒，失败结算页 25 秒自动
+            # 退出没人点「再次进行」→ 干等，12-11 18:24 扼守实证）。
+            # 改用共享 settle_after_giveup：exit_mission + 主动盯结算窗口
+            try:
+                self.exit_mission()
+            except TaskDisabledException:
+                raise
+            except Exception as e:
+                self.log_warning(f'放弃动作未完全成功（继续流程）：{e}')
+            self.settle_after_giveup()
+            # 失败局不计数（结算页已由专用流程处理，循环里的结算分支不会再见到）
+            self.init_all()
+            return
+
+        # 防御状态锁存：一旦确认到达，本轮内不再回退到移动
+        # （20:16 实测：防守战斗动画会导致 OCR 瞬时失败，若不锁存会在战斗中误走）
+        if self._phase == 'protect':
+            self._refine_approach()   # 文本切「保护探险家」时通常还有 7-8 米，继续贴近到「到达距离米」内
+            self._fire_skill_slots()
+            return
+
+        arrive = self._ocr_task_text('保护探险家')
+
+        if arrive:
+            self._phase = 'protect'
+            self.log_info('已到达防御点（保护探险家），开始按键宏挂机')
+            texts = ' | '.join((getattr(h, 'name', '') or '') for h in self._task_text_hits())
+            if texts:
+                self.log_info(f'任务文本: {texts}')
+            if not self._armed:
+                delay = max(0.0, float(self.config.get('进关延迟秒', 2.0)))
+                self._next_time = [time.time() + delay] * SLOTS
+                self._armed = True
+            self._fire_skill_slots()
+        else:
+            # 未到达：持续前进
+            self._phase = 'move'
+            self._move_forward()
+
+    # ------------------------------------------------------------------
+    def do_run(self):
+        self.init_all()
+        self.load_char()
+        last_hint = 0
+        while True:
+            # 1) 行动抉择最高优先级（轮次结算）
+            if self._handle_round_dialog():
+                self.sleep(0.2)
+                continue
+
+            # 2) 委托完成结算：再次进行 → 下一局
+            if not self.in_team():
+                again = self.find_result_again_btn()
+                if not again:
+                    try:
+                        hits = self.ocr(box=self.screen_box('RESULT_AGAIN_AREA'),
+                                        match=re.compile("再次进行"), threshold=0.8)
+                        again = (hits[0] if isinstance(hits, list) else hits) if hits else None
+                    except Exception:
+                        again = None
+                if again:
+                    # 必须实际点击「再次进行」（20:24 实测：只计数不点击会
+                    # 停在委托完成页反复计数，局数爆涨）
+                    self.click_box(again, after_sleep=1.0)
+                    self.completed_levels += 1
+                    levels = int(self.config.get('刷几局', 0))
+                    limit = int(self.config.get('每局轮次', 15))
+                    if self.round_done < limit:
+                        # 中途出局就见到结算页：不是脚本点的撤离——脚本从未点
+                        # 撤离时游戏不会自己结束，唯一来源=防守失败被强制结算
+                        # （12-11 11:57 实证：计 98 轮、第 99 波防守中 in_team
+                        # 突然 False，旧日志误标「撤离→再次进行」误导排查）
+                        self.log_warning(
+                            f'第 {self.completed_levels} 局结束于第 {self.round_done + 1} 波：'
+                            f'未打满即结算，疑似防守失败（探险家阵亡/目标失守），'
+                            f'已点「再次进行」重开。后期波次强度高，可在技能槽多配几个技能')
+                    else:
+                        self.log_info(f'第 {self.completed_levels} 局完成（撤离→再次进行）')
+                    if levels > 0 and self.completed_levels >= levels:
+                        self.soundBeep()
+                        self.log_info_notify(f'已刷满 {levels} 局无尽扼守，任务结束')
+                        self.disable()
+                        raise TaskDisabledException
+                    self.init_all()
+                    self.sleep(1.0)
+                    continue
+
+            # 3) 密函轮盘优先（与驱离同款：两种布局直接点确认）
+            if self.try_confirm_letter_wheel():
+                self.sleep(0.2)
+                continue
+
+            # 4) 局内：扼守阶段机（in_team 模板在特效高峰会持续失准，
+            #    任务文本兜底——12-14 00:02 实证轮次 54-56 被误判局外干等）
+            if self.in_team() or self._hold_text_visible():
+                self._stuck_count = 0
+                self._handle_hold_phase()
+            else:
+                # 共享放弃流程内部 OCR 等待可能超时抛异常（20:07 实测：
+                # 探险家死亡→放弃确认弹窗未出现→give_up_mission 炸），
+                # 不能让单次放弃失败杀死整个任务
+                try:
+                    _status = self.handle_mission_interface(stop_func=self.stop_func)
+                except TaskDisabledException:
+                    raise
+                except Exception as e:
+                    self.log_warning(f'共享界面处理异常（忽略并重试）：{e}')
+                    self.sleep(1)
+                    continue
+                if _status == Mission.START:
+                    self.wait_until(self.in_team, time_out=30)
+                    if getattr(self, '_keep_state', False):
+                        # 同一局的轮次过渡（继续挑战→委托手册→再进图）：
+                        # 保留轮次计数与技能配额，只复位阶段状态
+                        self._keep_state = False
+                        self._phase = None
+                        self._round_start = 0.0
+                        self._armed = False
+                        self._reset_approach()
+                        self.log_info('轮次过渡完成，继续本局（保留轮次计数与技能配额）')
+                    else:
+                        self.init_all()
+                    self.sleep(2)
+                elif _status == Mission.STOP or _status == Mission.CONTINUE:
+                    pass
+                else:
+                    now = time.time()
+                    if now - last_hint > 20:
+                        self.log_info('等待任务界面中：请把游戏停在「扼守/无尽」的任务详情页'
+                                      '（夜航手册选中扼守任务），脚本会自动接管；'
+                                      '游戏窗口请保持 16:9 比例（如 1600x900）且不要最小化')
+                        last_hint = now
+                        self._stuck_count += 1
+                        if self._stuck_count % 3 == 0:
+                            # 未知界面连续卡住 ~60 秒：先存证据帧，再按 Esc 尝试脱困
+                            # （18:24~18:41 实证：空转 17 分钟直到用户手动停止）
+                            self._dump_unknown_frame()
+                            self.send_key('esc')
+
+            # 5) 防御阶段技能开火与 in_team 解耦（沿用驱离 21:29 修复经验）
+            if self._phase == 'protect' and self._armed:
+                self._fire_skill_slots()
+
+            self.sleep(0.1)
+
+    def handle_mission_start(self):
+        self.sleep(2)
+        self.log_info("任务开始")
+
+    def stop_func(self):
+        pass
