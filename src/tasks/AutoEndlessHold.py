@@ -441,7 +441,19 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         self.init_all()
         self.load_char()
         last_hint = 0
+        last_capture_hint = 0.0
         while True:
+            # 0) 窗口不可见提示：最小化时框架不出帧、按键不生效，主循环会静默
+            #    空转（12-15 00:02 实证：游戏最小化 38 秒零日志，用户以为没反应）。
+            #    每隔 10 秒打一条，让「没反应」变成一眼可诊断
+            try:
+                if self.interaction is not None and not self.interaction.should_capture():
+                    if time.time() - last_capture_hint > 10:
+                        self.log_info('游戏窗口不可见或已最小化，脚本暂停识别与按键；'
+                                      '请保持游戏窗口不最小化（被其他窗口遮挡没关系）')
+                        last_capture_hint = time.time()
+            except Exception:
+                pass
             # 1) 行动抉择最高优先级（轮次结算）
             if self._handle_round_dialog():
                 self.sleep(0.2)
