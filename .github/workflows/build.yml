@@ -11,6 +11,9 @@ jobs:
 
     runs-on: windows-latest
 
+    permissions:
+      contents: write  # 允许 GITHUB_TOKEN 创建 Release 并上传安装包
+
     env:
       PYTHONIOENCODING: 'UTF-8'
 
