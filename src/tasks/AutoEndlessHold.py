@@ -382,9 +382,17 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         False（lv_text/ultimate 模板失配），主循环把局内当未知界面干等 7 分钟，
         技能宏停摆。任务追踪文本「扼守/保护探险家/击败场上剩余敌人」只在局内
         存在，OCR 命中即可靠判定局内。
+
+        12-15 00:28 修正：夜航手册的扼守**详情页**左上角同样有「扼守/无尽」
+        标题（离线实证 task_text_hits = ['扼守/无尽', 'Lv.75']），关键词裸命中
+        会把详情页误判成局内 → 主循环跳过「开始任务」静默按 W 空转（用户视角
+        = 点开关没反应）。详情页独有「Lv.等级」字样，局内追踪文本没有——
+        见到 Lv. 即判详情页，不进局内阶段机。
         """
-        for h in self._task_text_hits():
-            t = getattr(h, 'name', '') or ''
+        hits = [getattr(h, 'name', '') or '' for h in self._task_text_hits()]
+        if any(re.search(r'Lv\.?\s*\d+', t) for t in hits):
+            return False
+        for t in hits:
             if '扼守' in t or '探险家' in t or '击败' in t:
                 return True
         return False
