@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""自动无尽扼守（2026-12-10 新任务）。
+"""自动扼守（新地图）（2026-12-10 新任务；12-15 原名「自动无尽扼守」）。
 
 流程（用户 12-10 口述定案）：
     夜航手册选中「扼守/无尽」→ 确认选择进图
@@ -47,7 +47,7 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = FluentIcon.FLAG
-        self.name = "自动无尽扼守"
+        self.name = "自动扼守（新地图）"
         self.description = ("全自动；OCR 判定「前往目标点」持续移动，到达「保护探险家」后按键宏放技能，"
                             "打满每局轮次点撤离，再次进行循环；可挂后台")
         self.group_name = "全自动"
@@ -497,7 +497,7 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                         self.log_info(f'第 {self.completed_levels} 局完成（撤离→再次进行）')
                     if levels > 0 and self.completed_levels >= levels:
                         self.soundBeep()
-                        self.log_info_notify(f'已刷满 {levels} 局无尽扼守，任务结束')
+                        self.log_info_notify(f'已刷满 {levels} 局扼守，任务结束')
                         self.disable()
                         raise TaskDisabledException
                     self.init_all()

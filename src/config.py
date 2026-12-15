@@ -208,6 +208,7 @@ config = {
     "onetime_tasks": [  # tasks to execute
         ["src.tasks.config.CommissionConfig", "CommissionConfig"],
         ["src.tasks.AutoEndlessHold", "AutoEndlessHold"],
+        ["src.tasks.AutoHoldLegacy", "AutoHoldLegacy"],
         ["src.tasks.AutoExpulsion", "AutoExpulsion"],
         ["src.tasks.AutoEndlessExploration", "AutoEndlessExploration"],
         ["src.tasks.AutoMediation", "AutoMediation"],

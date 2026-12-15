@@ -20,7 +20,13 @@ from pynput import keyboard
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROUTE_DIR = os.path.normpath(os.path.join(BASE, 'mod', 'endless_routes'))
-MAPS = ['探险平地', '探险平地暗', '探险高台', '探险电梯', '调停']
+HOLD_ROUTE_DIR = os.path.normpath(os.path.join(BASE, 'mod', 'hold_routes'))
+MAPS = ['探险平地', '探险平地暗', '探险高台', '探险电梯', '调停', '扼守旧地图']
+
+
+def route_dir_for(map_name):
+    """按地图名返回路线存放目录：扼守旧地图独立目录（mod/hold_routes）。"""
+    return HOLD_ROUTE_DIR if map_name == '扼守旧地图' else ROUTE_DIR
 
 # pynput 按键 → 录制键名
 SPECIAL = {
@@ -40,7 +46,7 @@ EXCLUDE_KEYS = {'esc'}              # esc 开游戏菜单，不录入
 class RouteRecorder:
     def __init__(self, root):
         self.root = root
-        root.title('委托路线录制器（探险/调停）')
+        root.title('委托路线录制器（探险/调停/扼守旧地图）')
         root.geometry('560x420')
         root.attributes('-topmost', True)
 
@@ -164,9 +170,10 @@ class RouteRecorder:
         if not self.events:
             self.status_var.set('没有录到任何按键，未保存')
             return
-        os.makedirs(ROUTE_DIR, exist_ok=True)
         map_name = self.map_var.get()
-        path = os.path.join(ROUTE_DIR, f'{map_name}.json')
+        route_dir = route_dir_for(map_name)
+        os.makedirs(route_dir, exist_ok=True)
+        path = os.path.join(route_dir, f'{map_name}.json')
         if os.path.exists(path):
             bak = path + f'.bak-{time.strftime("%H%M%S")}'
             os.replace(path, bak)
@@ -198,7 +205,7 @@ class RouteRecorder:
             return
         events = self.events
         if not events:
-            path = os.path.join(ROUTE_DIR, f'{self.map_var.get()}.json')
+            path = os.path.join(route_dir_for(self.map_var.get()), f'{self.map_var.get()}.json')
             if os.path.exists(path):
                 events = json.load(open(path, encoding='utf-8')).get('events', [])
         if not events:
