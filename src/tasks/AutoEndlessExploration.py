@@ -685,13 +685,30 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                         self._move_failures = 0
                         return True  # 快速解密完成，解锁收尾
                     break  # 图标闪现即消失（交互可能直接完成）：复核标记
-            # 复核「操作装置」标记：消失 = 交互直接完成（无需解密的明确成功信号）
+            # 复核「操作装置」标记：消失 = 交互直接完成（无需解密）的候选成功信号。
+            # 12-15 11:12 实锤（46 改调停同款教训）：单帧扫描失败（标记被解密屏/
+            # 弹窗短暂遮挡）会被误判「解锁完成」直接放行 → 10 秒超时保险被整个
+            # 绕过 → 脱队卡死误点放弃任务。改为二次确认：1.5 秒后复扫，复扫前先
+            # 复查解密界面（解码屏开着时标记必然被盖住），复扫仍消失才算成功；
+            # 标记复现则继续交互。
             self.next_frame()
             scan = self._scan_device()
             if scan is None:
-                self._move_failures = 0
-                self.log_info('操作装置标记已消失，视为解锁完成')
-                return True
+                self.sleep(1.5)
+                if not self.in_team():
+                    return  # 期间脱队（解密/结算界面），交还主循环处理
+                self.next_frame()
+                if self.ocr(box=zone, match=pattern, threshold=QUICK_DECODE_THRESHOLD):
+                    self.log_info('解密界面已出现（标记复核时发现）')
+                    if self._quick_decode(interact_key):
+                        self._move_failures = 0
+                        return True
+                    continue  # 解密复核落空：走小步前进重试轮
+                if self._scan_device() is None:
+                    self._move_failures = 0
+                    self.log_info('操作装置标记连续两次扫描均消失，视为解锁完成')
+                    return True
+                self.log_info('操作装置标记复现：此前为单帧遮挡，继续交互')
             if iface_seen:
                 continue  # 图标闪现但标记还在：小步前进再按 F
             if time.time() >= iface_deadline:
