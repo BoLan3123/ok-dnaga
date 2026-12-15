@@ -1,27 +1,30 @@
 # -*- coding: utf-8 -*-
-"""自动扼守（旧地图）：路线录制回放版扼守。
+"""自动扼守（旧地图）：路线录制回放版扼守，支持多地图识别。
 
 与「自动扼守（新地图）」功能完全一致（进图→到防御点→按键宏挂机→行动抉择→
 循环），唯一区别是**移动逻辑**：不做 OCR 视觉走位，改为回放用户用
-route_recorder.py 录制的固定路线（选项：扼守旧地图）。
+route_recorder.py 录制的固定路线。
 
 单轮流程：
     1. 停在「扼守/无尽」详情页 → 共享流程点「开始任务」进图（父类主循环）
-    2. 确认进入地图（in_team / 任务文本）后回放「扼守旧地图」路线（阻塞）
-    3. 回放完成后逐帧只做「保护探险家」到达检测——**绝不盲走**
+    2. 确认进入地图（in_team）后小地图模板匹配识别地图（扼守平地/狗洞/高台）
+    3. 回放该地图的录制路线 mod/hold_routes/<地图名>.json（阻塞）
+    4. 回放完成后逐帧只做「保护探险家」到达检测——**绝不盲走**
        （路线已把角色带到防御点，多走一步都可能出位）
-    4. 到达 → protect 阶段：贴近（默认关）+ 技能槽挂机 → 行动抉择 →
-       继续挑战 → 再进图 → 每轮重新回放路线 → 循环
-    5. 每轮超时看门狗沿用父类「每轮超时秒」：路线没跑通/文本一直不切，
-       超时放弃本局重开，不会卡死
+    5. 到达 → protect 阶段：贴近（默认关）+ 技能槽挂机 → 行动抉择 →
+       继续挑战 → 再进图 → 重新识别+回放 → 循环
+    6. 每轮超时看门狗沿用父类「每轮超时秒」：识别失败/路线没跑通/文本一直
+       不切，超时放弃本局重开，不会卡死
 
-多地图扩展预留：路线按地图名存 mod/hold_routes/<地图名>.json；
-当前单图用 HOLD_ROUTE_NAME，后续加地图识别后改 _current_map 即可。
+新增地图三步（用户发截图+录路线后）：
+    a. 截图左上角小地图多边形裁 130x130 → mod/hold_routes/minimap_xxx.png
+    b. MAP_TEMPLATE_FILES 加 文件名→地图名 映射
+    c. route_recorder.py MAPS 加地图名，用户录制 <地图名>.json
 """
 import os
-import re
 import time
 
+import cv2
 from qfluentwidgets import FluentIcon
 
 from src.tasks.AutoEndlessHold import AutoEndlessHold
@@ -34,19 +37,27 @@ _post_key = _Exp._post_key
 _bring_game_to_front = _Exp._bring_game_to_front
 _play_recorded_route = _Exp._play_recorded_route
 
+MAP_MATCH_THRESHOLD = 0.6   # 小地图模板匹配阈值（三图互配最高 0.54，留足余量）
+MAP_DETECT_WAIT = 8         # 识别最长等待秒数（进图加载/黑屏缓冲）
+
 
 class AutoHoldLegacy(AutoEndlessHold):
 
     ROUTE_DIR = os.path.normpath(os.path.join(
         os.path.dirname(__file__), '..', '..', 'mod', 'hold_routes'))
-    HOLD_ROUTE_NAME = '扼守旧地图'   # 当前单图路线名（多地图化后由地图识别决定）
+    # 小地图模板：文件名 → 地图名（路线文件同名 <地图名>.json）
+    MAP_TEMPLATE_FILES = {
+        os.path.join(ROUTE_DIR, 'minimap_pingdi.png'): '扼守平地',
+        os.path.join(ROUTE_DIR, 'minimap_goudong.png'): '狗洞',
+        os.path.join(ROUTE_DIR, 'minimap_gaotai.png'): '高台',
+    }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = FluentIcon.FLAG
         self.name = "自动扼守（旧地图）"
-        self.description = ("全自动；进图后回放路线录制器录制的固定走法（不走 OCR 视觉移动），"
-                            "到达「保护探险家」后按键宏放技能，打满每局轮次点撤离循环")
+        self.description = ("全自动；进图后小地图识别地图（扼守平地/狗洞/高台），回放路线录制器"
+                            "录制的固定走法（不走 OCR 视觉移动），到达「保护探险家」后按键宏放技能循环")
         # 路线由用户录制到准确点位：默认关闭到达后的 OCR 贴近移动（0=不贴近），
         # 防止旧地图上盲走 W 出位；需要贴近时可在配置里手动调大
         self.default_config['到达距离米'] = 0.0
@@ -65,13 +76,14 @@ class AutoHoldLegacy(AutoEndlessHold):
 
         self._no_walk = False         # True=抑制父类盲走（路线已回放、等到达文本）
         self._route_played = False    # 本轮路线是否已回放（每轮重进图后复位）
+        self._map_templates = None    # 小地图模板懒加载缓存
 
     # ------------------------------------------------------------------
-    # 移动逻辑替换：路线回放代替 OCR 走位
+    # 移动逻辑替换：地图识别 + 路线回放代替 OCR 走位
     # ------------------------------------------------------------------
     def _reset_approach(self):
         super()._reset_approach()
-        # 每轮（新局/轮次过渡重进图）都要重新回放路线
+        # 每轮（新局/轮次过渡重进图）都要重新识别地图并回放路线
         self._route_played = False
 
     def _move_forward(self):
@@ -86,8 +98,60 @@ class AutoHoldLegacy(AutoEndlessHold):
             return
         super()._move_forward()
 
+    def _load_map_templates(self):
+        """懒加载小地图灰度模板；文件缺失则跳过对应地图。"""
+        if self._map_templates is not None:
+            return self._map_templates
+        self._map_templates = {}
+        for path, name in self.MAP_TEMPLATE_FILES.items():
+            tmpl = cv2.imread(path, 0)
+            if tmpl is None:
+                self.log_warning(f'小地图模板缺失：{path}（{name} 将无法识别）')
+                continue
+            self._map_templates[name] = tmpl
+        return self._map_templates
+
+    def _identify_map(self):
+        """小地图模板匹配识别当前地图；失败返回 None（不抛异常，交给看门狗）。
+
+        模板为小地图多边形本体 130x130 灰度图，在左上角 500x500 内滑动匹配
+        （模板裁自含标题栏的窗口截图，运行帧无标题栏的 ~28px 垂直偏移由
+        滑动匹配天然吸收）。三图离线交叉验证：自配 1.0，互配最高 0.54。
+        """
+        templates = self._load_map_templates()
+        if not templates:
+            self.log_warning('无可用小地图模板（mod/hold_routes/ 下模板缺失）')
+            return None
+        deadline = time.time() + MAP_DETECT_WAIT
+        last_scores = {}
+        while time.time() < deadline:
+            if not self.in_team():
+                return None   # 识别期间脱队（进图失败回详情页等），交还主循环
+            self.next_frame()
+            frame = self.frame
+            if frame is None:
+                self.sleep(1)
+                continue
+            zone = self.screen_box('MINIMAP_SEARCH_AREA')
+            crop = frame[zone.y:zone.y + zone.height, zone.x:zone.x + zone.width]
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            scores = {}
+            for name, tmpl in templates.items():
+                res = cv2.matchTemplate(gray, tmpl, cv2.TM_CCOEFF_NORMED)
+                scores[name] = round(float(res.max()), 3)
+            last_scores = scores
+            best = max(scores, key=scores.get)
+            if scores[best] >= MAP_MATCH_THRESHOLD:
+                self.log_info(f'地图识别：{best}（匹配度 {scores[best]:.2f}）')
+                return best
+            self.sleep(1)
+        self.log_warning(f'小地图识别失败（{MAP_DETECT_WAIT} 秒未达阈值 '
+                         f'{MAP_MATCH_THRESHOLD}，最后得分 {last_scores}），'
+                         f'本轮不移动，空转至超时重开')
+        return None
+
     def _handle_hold_phase(self):
-        """局内阶段机（旧地图版）：首轮回放路线，之后父类逻辑+移动抑制。"""
+        """局内阶段机（旧地图版）：识别地图→回放路线→父类逻辑+移动抑制。"""
         if self._phase == 'protect':
             super()._handle_hold_phase()   # protect 阶段全套沿用父类
             return
@@ -99,11 +163,14 @@ class AutoHoldLegacy(AutoEndlessHold):
             finally:
                 self._no_walk = False
             return
-        # 本轮首次：回放录制路线（阻塞，回放期间不识别）
+        # 本轮首次：识别地图 → 回放对应路线（阻塞，回放期间不识别）
         self._route_played = True
         self._phase = 'move'
-        if not self._play_recorded_route(self.HOLD_ROUTE_NAME):
+        map_name = self._identify_map()
+        if map_name is None:
+            return   # 识别失败已告警，本轮空转至「每轮超时秒」放弃重开
+        if not self._play_recorded_route(map_name):
             self.log_warning(
-                f'未找到路线文件 mod/hold_routes/{self.HOLD_ROUTE_NAME}.json ——'
-                f'请先用路线录制器（地图选项：{self.HOLD_ROUTE_NAME}）录制；'
+                f'未找到路线文件 mod/hold_routes/{map_name}.json ——'
+                f'请先用路线录制器（地图选项：{map_name}）录制；'
                 f'本轮将空转至「每轮超时秒」后放弃重开')

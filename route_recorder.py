@@ -21,12 +21,15 @@ from pynput import keyboard
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROUTE_DIR = os.path.normpath(os.path.join(BASE, 'mod', 'endless_routes'))
 HOLD_ROUTE_DIR = os.path.normpath(os.path.join(BASE, 'mod', 'hold_routes'))
-MAPS = ['探险平地', '探险平地暗', '探险高台', '探险电梯', '调停', '扼守旧地图']
+MAPS = ['探险平地', '探险平地暗', '探险高台', '探险电梯', '调停',
+        '扼守平地', '狗洞', '高台']
+# 扼守旧地图的路线存独立目录（与自动扼守（旧地图）任务的 ROUTE_DIR 一致）
+HOLD_MAPS = {'扼守平地', '狗洞', '高台'}
 
 
 def route_dir_for(map_name):
-    """按地图名返回路线存放目录：扼守旧地图独立目录（mod/hold_routes）。"""
-    return HOLD_ROUTE_DIR if map_name == '扼守旧地图' else ROUTE_DIR
+    """按地图名返回路线存放目录：扼守旧地图三图独立目录（mod/hold_routes）。"""
+    return HOLD_ROUTE_DIR if map_name in HOLD_MAPS else ROUTE_DIR
 
 # pynput 按键 → 录制键名
 SPECIAL = {
