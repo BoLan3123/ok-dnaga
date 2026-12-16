@@ -62,11 +62,13 @@ MAP_MATCH_THRESHOLD = 0.5
 MAP_DETECT_WAIT = 8         # 小地图识别最长等待秒数
 JUMP_INTERVAL = 1.0         # 平地图移动时跳跃间隔秒
 MAP_TEMPLATE_FILES = {
-    '探险高台': os.path.join(os.path.dirname(__file__), '..', '..', 'mod', 'explore', 'minimap_gaotai.png'),
+    # 2026-12-16 用户定案：删除高台图（出错最多容错最低），只打平地。
+    # 平地暗=同一张图的黑夜光照变体，仍属平地；电梯/高台/未知图一律放弃重开
     '探险平地': os.path.join(os.path.dirname(__file__), '..', '..', 'mod', 'explore', 'minimap_pingdi.png'),
     '探险平地暗': os.path.join(os.path.dirname(__file__), '..', '..', 'mod', 'explore', 'minimap_pingdi_dark.png'),
-    '探险电梯': os.path.join(os.path.dirname(__file__), '..', '..', 'mod', 'explore', 'minimap_dianti.png'),
 }
+# 视为「平地」的识别结果集合（其余识别结果 → 放弃重开直到刷出平地）
+FLAT_MAPS = {'探险平地', '探险平地暗'}
 
 class NavigationError(Exception):
     """局内导航失败（小地图识别失败 / 操作装置标记丢失 / 卡住 / 超时）"""
@@ -75,9 +77,9 @@ class NavigationError(Exception):
 class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
     """自动无尽探险（巧手版·小地图识别+标记导航）：
     详情页点「选择密函」-> 轮盘直接点「确认选择」-> 进关
-    -> 小地图（左上角圆盘）模板匹配识别图型（高台/平地/电梯，模板在 mod/explore/）
-    -> 分图移动（2026-12-10 用户定案）：只走「路线回放」——回放录制器录制的分图走法；
-       电梯图/无录制路线的图用固定 W 直走 + F 交互兜底（旧 OCR 标记导航已移除）
+    -> 小地图（左上角圆盘）模板匹配识别图型（2026-12-16 用户定案：只打平地，
+       平地暗=平地黑夜变体；高台/电梯/未知图/识别失败一律放弃重开直到刷出平地）
+    -> 平地图移动：只走「路线回放」——回放录制器录制的平地走法
     -> 屏幕右侧出现「F 操作」齿轮提示才算接近（距离剩几米不算）-> F 交互 -> 检测右下角「快速破解 F」图标出现才按 F（巧手）
     -> 按键宏技能槽战斗 -> 结算/继续挑战计数 -> 「再次进行」重开。
 
@@ -91,7 +93,8 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         super().__init__(*args, **kwargs)
         self.icon = FluentIcon.FLAG
         self.name = "自动无尽探险"
-        self.description = ("全自动(巧手版)；小地图识别+分图走位到机关，F交互+巧手解锁，原地放技能挂机；"
+        self.description = ("全自动(巧手版)；小地图识别只打平地（非平地/识别失败自动放弃重开直到刷出平地），"
+                            "F交互+巧手解锁，原地放技能挂机；"
                             "「刷几次」=每循环轮数，刷满自动撤离并再次进行开下一循环，永不自停")
         self.group_name = "全自动"
         self.group_icon = FluentIcon.CAFE
@@ -513,14 +516,13 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         try:
             current_map = self._identify_map()
         except NavigationError as e:
-            self.log_info(f'地图识别失败（{e}），改用固定走法兜底')
-            try:
-                self._fixed_walk_and_interact()
-            except NavigationError as e2:
-                # 固定走法交互也会抛超时保险（12-11 加解密界面 10 秒窗口），
-                # 不接会穿透 do_run 崩任务（旧代码此处裸奔的潜在崩溃点一并修掉）
-                self._on_move_failure(f'固定走法交互失败：{e2}')
-                return
+            # 2026-12-16 用户定案：识别失败=大概率是高台/电梯等非平地图
+            # （只剩平地模板，识别不出就是没刷出平地），放弃重开直到刷出平地
+            self._on_move_failure(f'地图识别失败（{e}），放弃重开直到刷出平地')
+            return
+        if current_map not in FLAT_MAPS:
+            # 电梯/高台等非平地图：放弃本局重开，直到进图是平地为止
+            self._on_move_failure(f'进图是「{current_map}」（非平地），放弃重开直到刷出平地')
             return
         if self._play_recorded_route(current_map):
             # 回放结束 = 已走到操控装置：按键识别（F 交互）→ 巧手解密
@@ -530,7 +532,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                 self._on_move_failure(f'路线回放后交互失败：{e}')
                 return
         else:
-            # 该图没有录制路线（如电梯图）：固定直走 + F 交互兜底
+            # 平地但路线文件缺失：固定直走 + F 交互兜底
             self.log_info(f'{current_map} 无录制路线，改用固定走法兜底')
             try:
                 self._fixed_walk_and_interact()

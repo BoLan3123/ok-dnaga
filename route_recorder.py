@@ -21,7 +21,7 @@ from pynput import keyboard
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROUTE_DIR = os.path.normpath(os.path.join(BASE, 'mod', 'endless_routes'))
 HOLD_ROUTE_DIR = os.path.normpath(os.path.join(BASE, 'mod', 'hold_routes'))
-MAPS = ['探险平地', '探险平地暗', '探险高台', '探险电梯', '调停',
+MAPS = ['探险平地', '探险平地暗', '调停',
         '扼守平地', '狗洞', '高台']
 # 扼守旧地图的路线存独立目录（与自动扼守（旧地图）任务的 ROUTE_DIR 一致）
 HOLD_MAPS = {'扼守平地', '狗洞', '高台'}
