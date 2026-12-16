@@ -47,12 +47,6 @@ class AutoHoldLegacy(AutoEndlessHold):
     _post_key = staticmethod(_Exp._post_key)
     _bring_game_to_front = staticmethod(_Exp._bring_game_to_front)
     _play_recorded_route = _Exp._play_recorded_route
-
-
-class AutoHoldLegacy(AutoEndlessHold):
-
-    ROUTE_DIR = os.path.normpath(os.path.join(
-        os.path.dirname(__file__), '..', '..', 'mod', 'hold_routes'))
     # 小地图模板：文件名 → 地图名（路线文件同名 <地图名>.json）
     MAP_TEMPLATE_FILES = {
         os.path.join(ROUTE_DIR, 'minimap_pingdi.png'): '扼守平地',
