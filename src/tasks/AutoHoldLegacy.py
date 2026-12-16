@@ -32,8 +32,10 @@ from qfluentwidgets import FluentIcon
 from src.tasks.AutoEndlessHold import AutoEndlessHold
 from src.tasks.AutoEndlessExploration import AutoEndlessExploration as _Exp
 
-MAP_MATCH_THRESHOLD = 0.6   # 小地图模板匹配阈值（三图互配最高 0.54，留足余量）
-MAP_DETECT_WAIT = 8         # 识别最长等待秒数（进图加载/黑屏缓冲）
+MAP_MATCH_THRESHOLD = 0.55   # 最高分最低门槛（战斗中波次图标会遮挡小地图，同图得分可能从 0.96 掉到 0.58）
+MAP_MATCH_MARGIN = 0.05      # 相对领先判定：最高分须领先第二名至少该值；
+                             # 同图遮挡场景领先明显（实测 0.579 vs 0.477），未见图三分数挤在一起不会命中
+MAP_DETECT_WAIT = 8          # 识别最长等待秒数（进图加载/黑屏缓冲）
 
 
 class AutoHoldLegacy(AutoEndlessHold):
@@ -145,13 +147,16 @@ class AutoHoldLegacy(AutoEndlessHold):
                 res = cv2.matchTemplate(gray, tmpl, cv2.TM_CCOEFF_NORMED)
                 scores[name] = round(float(res.max()), 3)
             last_scores = scores
-            best = max(scores, key=scores.get)
-            if scores[best] >= MAP_MATCH_THRESHOLD:
-                self.log_info(f'地图识别：{best}（匹配度 {scores[best]:.2f}）')
+            ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+            best, best_score = ranked[0]
+            second = ranked[1][1] if len(ranked) > 1 else 0.0
+            if best_score >= MAP_MATCH_THRESHOLD and best_score - second >= MAP_MATCH_MARGIN:
+                self.log_info(f'地图识别：{best}（匹配度 {best_score:.2f}，'
+                              f'领先第二名 {best_score - second:.2f}）')
                 return best
             self.sleep(1)
-        self.log_warning(f'小地图识别失败（{MAP_DETECT_WAIT} 秒未达阈值 '
-                         f'{MAP_MATCH_THRESHOLD}，最后得分 {last_scores}）')
+        self.log_warning(f'小地图识别失败（{MAP_DETECT_WAIT} 秒未达标：最高分需 ≥{MAP_MATCH_THRESHOLD} '
+                         f'且领先第二名 ≥{MAP_MATCH_MARGIN}，最后得分 {last_scores}）')
         return None
 
     def _handle_hold_phase(self):
