@@ -32,15 +32,21 @@ from qfluentwidgets import FluentIcon
 from src.tasks.AutoEndlessHold import AutoEndlessHold
 from src.tasks.AutoEndlessExploration import AutoEndlessExploration as _Exp
 
-# 复用探险已验证的路线回放全套（键码表/后台消息/前台真实按键/自动判定通道），
-# 只把路线目录换成扼守旧地图专属目录
-_VK = _Exp._VK
-_post_key = _Exp._post_key
-_bring_game_to_front = _Exp._bring_game_to_front
-_play_recorded_route = _Exp._play_recorded_route
-
 MAP_MATCH_THRESHOLD = 0.6   # 小地图模板匹配阈值（三图互配最高 0.54，留足余量）
 MAP_DETECT_WAIT = 8         # 识别最长等待秒数（进图加载/黑屏缓冲）
+
+
+class AutoHoldLegacy(AutoEndlessHold):
+
+    ROUTE_DIR = os.path.normpath(os.path.join(
+        os.path.dirname(__file__), '..', '..', 'mod', 'hold_routes'))
+    # 复用探险已验证的路线回放全套（键码表/后台消息/前台真实按键/回放主函数）。
+    # 必须挂在类属性上 self 才调得到（AutoEndlessHold 不继承探险类）；
+    # 两个静态方法需显式包回 staticmethod，否则会退化成实例方法多传 self
+    _VK = _Exp._VK
+    _post_key = staticmethod(_Exp._post_key)
+    _bring_game_to_front = staticmethod(_Exp._bring_game_to_front)
+    _play_recorded_route = _Exp._play_recorded_route
 
 
 class AutoHoldLegacy(AutoEndlessHold):
