@@ -8,13 +8,15 @@ route_recorder.py 录制的固定路线。
 单轮流程：
     1. 停在「扼守/无尽」详情页 → 共享流程点「开始任务」进图（父类主循环）
     2. 确认进入地图（in_team）后小地图模板匹配识别地图（扼守平地/狗洞/高台）
-    3. 回放该地图的录制路线 mod/hold_routes/<地图名>.json（阻塞）
+    3. 识别成功 → 回放该地图的录制路线 mod/hold_routes/<地图名>.json（阻塞）
     4. 回放完成后逐帧只做「保护探险家」到达检测——**绝不盲走**
        （路线已把角色带到防御点，多走一步都可能出位）
     5. 到达 → protect 阶段：贴近（默认关）+ 技能槽挂机 → 行动抉择 →
        继续挑战 → 再进图 → 重新识别+回放 → 循环
-    6. 每轮超时看门狗沿用父类「每轮超时秒」：识别失败/路线没跑通/文本一直
-       不切，超时放弃本局重开，不会卡死
+    6. 兜底：识别不出（没见过的新图）或该图没录路线 → 本轮直接退回
+       父类 OCR 视觉走位导航（与「自动扼守（新地图）」相同），照常跑不空转
+    7. 每轮超时看门狗沿用父类「每轮超时秒」：文本一直不切，超时放弃本局
+       重开，不会卡死
 
 新增地图三步（用户发截图+录路线后）：
     a. 截图左上角小地图多边形裁 130x130 → mod/hold_routes/minimap_xxx.png
@@ -57,7 +59,8 @@ class AutoHoldLegacy(AutoEndlessHold):
         self.icon = FluentIcon.FLAG
         self.name = "自动扼守（旧地图）"
         self.description = ("全自动；进图后小地图识别地图（扼守平地/狗洞/高台），回放路线录制器"
-                            "录制的固定走法（不走 OCR 视觉移动），到达「保护探险家」后按键宏放技能循环")
+                            "录制的固定走法（不走 OCR 视觉移动），到达「保护探险家」后按键宏放技能循环；"
+                            "识别不出的新图或没录路线的图自动退回 OCR 视觉走位")
         # 路线由用户录制到准确点位：默认关闭到达后的 OCR 贴近移动（0=不贴近），
         # 防止旧地图上盲走 W 出位；需要贴近时可在配置里手动调大
         self.default_config['到达距离米'] = 0.0
@@ -77,6 +80,7 @@ class AutoHoldLegacy(AutoEndlessHold):
         self._no_walk = False         # True=抑制父类盲走（路线已回放、等到达文本）
         self._route_played = False    # 本轮路线是否已回放（每轮重进图后复位）
         self._map_templates = None    # 小地图模板懒加载缓存
+        self._ocr_fallback = False    # True=本轮未识别/无路线，退回父类 OCR 视觉走位
 
     # ------------------------------------------------------------------
     # 移动逻辑替换：地图识别 + 路线回放代替 OCR 走位
@@ -85,6 +89,7 @@ class AutoHoldLegacy(AutoEndlessHold):
         super()._reset_approach()
         # 每轮（新局/轮次过渡重进图）都要重新识别地图并回放路线
         self._route_played = False
+        self._ocr_fallback = False
 
     def _move_forward(self):
         """旧地图版：路线回放后的等待期绝不盲走。
@@ -146,12 +151,20 @@ class AutoHoldLegacy(AutoEndlessHold):
                 return best
             self.sleep(1)
         self.log_warning(f'小地图识别失败（{MAP_DETECT_WAIT} 秒未达阈值 '
-                         f'{MAP_MATCH_THRESHOLD}，最后得分 {last_scores}），'
-                         f'本轮不移动，空转至超时重开')
+                         f'{MAP_MATCH_THRESHOLD}，最后得分 {last_scores}）')
         return None
 
     def _handle_hold_phase(self):
-        """局内阶段机（旧地图版）：识别地图→回放路线→父类逻辑+移动抑制。"""
+        """局内阶段机（旧地图版）：识别地图→回放路线→父类逻辑+移动抑制。
+
+        识别不出地图（新图/未见过的图）或该图没有录制路线时，本轮退回
+        父类 OCR 视觉走位导航到防御点（和「自动扼守（新地图）」一样），
+        不空转不卡死。
+        """
+        if self._ocr_fallback:
+            # 退回模式：父类全套 OCR 走位导航 + 到达检测原样生效
+            super()._handle_hold_phase()
+            return
         if self._phase == 'protect':
             super()._handle_hold_phase()   # protect 阶段全套沿用父类
             return
@@ -168,9 +181,15 @@ class AutoHoldLegacy(AutoEndlessHold):
         self._phase = 'move'
         map_name = self._identify_map()
         if map_name is None:
-            return   # 识别失败已告警，本轮空转至「每轮超时秒」放弃重开
+            # 识别不出（没见过的新图）：退回父类 OCR 视觉走位，本轮照常跑
+            self._ocr_fallback = True
+            self.log_info('本轮改用 OCR 视觉走位导航（与自动扼守·新地图相同）')
+            super()._handle_hold_phase()
+            return
         if not self._play_recorded_route(map_name):
-            self.log_warning(
-                f'未找到路线文件 mod/hold_routes/{map_name}.json ——'
-                f'请先用路线录制器（地图选项：{map_name}）录制；'
-                f'本轮将空转至「每轮超时秒」后放弃重开')
+            # 认出图但没录路线：同样退回 OCR 走位，不空转
+            self._ocr_fallback = True
+            self.log_info(
+                f'未找到路线文件 mod/hold_routes/{map_name}.json，'
+                f'本轮改用 OCR 视觉走位导航（想要固定走法请用路线录制器录制 {map_name}）')
+            super()._handle_hold_phase()
