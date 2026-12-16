@@ -189,6 +189,11 @@ class AutoHoldLegacy(AutoEndlessHold):
                 self._no_walk = False
             return
         # 本轮首次：识别地图 → 回放对应路线（阻塞，回放期间不识别）
+        if not self.in_team():
+            # 还没真正进图（详情页/加载中）：什么都不做，避免提前误判成
+            # 「识别失败→OCR兜底」（12-16 17:00 实证：任务启动瞬间就会
+            # 被调用一次，此时 in_team=False）
+            return
         self._route_played = True
         self._phase = 'move'
         map_name = self._identify_map()
