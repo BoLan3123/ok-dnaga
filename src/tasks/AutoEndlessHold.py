@@ -388,9 +388,12 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         会把详情页误判成局内 → 主循环跳过「开始任务」静默按 W 空转（用户视角
         = 点开关没反应）。详情页独有「Lv.等级」字样，局内追踪文本没有——
         见到 Lv. 即判详情页，不进局内阶段机。
+        12-17 13:56 修正：委托密函详情页 OCR 把等级读成大写「LV.40」（conf 0.97，
+        实证帧），旧正则区分大小写只认 Lv → 误判复发（用户视角同样是点开关没反应，
+        且主循环一条日志不打）。改 re.IGNORECASE，Lv/LV/lv 一律视为详情页等级。
         """
         hits = [getattr(h, 'name', '') or '' for h in self._task_text_hits()]
-        if any(re.search(r'Lv\.?\s*\d+', t) for t in hits):
+        if any(re.search(r'Lv\.?\s*\d+', t, re.IGNORECASE) for t in hits):
             return False
         for t in hits:
             if '扼守' in t or '探险家' in t or '击败' in t:
