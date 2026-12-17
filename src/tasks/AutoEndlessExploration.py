@@ -83,8 +83,9 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
     -> 屏幕右侧出现「F 操作」齿轮提示才算接近（距离剩几米不算）-> F 交互 -> 检测右下角「快速破解 F」图标出现才按 F（巧手）
     -> 按键宏技能槽战斗 -> 结算/继续挑战计数 -> 「再次进行」重开。
 
-    与自动驱离同款配置语义：「刷几次」= 每循环轮数（刷满撤离→再次进行→下一循环，
-    永不自停，0=一直继续挑战不撤离）；技能键/释放延迟/按几次均可配，
+    与自动扼守同款配置语义：「每局轮次」= 每局打多少轮后撤离重开（每轮=一波次+轮次结算屏，
+    刷满点撤离→再次进行→开下一局，0=一直继续挑战不撤离）；「刷几局」= 刷满 N 局自动
+    停止任务（结算页点再次进行时计 1 局，失败局也计，0=无限）；技能键/释放延迟/按几次均可配，
     按几次的累计单位是"局"（同一局多轮次共享次数，新局归零，22:00 用户定案）。
     失败/超时走 放弃 -> 失败结算页主动点「再次进行」（或 R 热键）重开。
     """
@@ -94,8 +95,8 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         self.icon = FluentIcon.FLAG
         self.name = "自动无尽探险"
         self.description = ("全自动(巧手版)；小地图识别只打平地（非平地/识别失败自动放弃重开直到刷出平地），"
-                            "F交互+巧手解锁，原地放技能挂机；"
-                            "「刷几次」=每循环轮数，刷满自动撤离并再次进行开下一循环，永不自停")
+                            "F交互+巧手解锁，原地放技能挂机，打满「每局轮次」点撤离，再次进行循环；可挂后台；"
+                            "「每局轮次」=每局打多少轮后撤离重开，「刷几局」=刷多少局后停止，0=无限")
         self.group_name = "全自动"
         self.group_icon = FluentIcon.CAFE
 
@@ -104,8 +105,27 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         for key in keys_to_remove:
             self.default_config.pop(key, None)
 
-        self.default_config['刷几次'] = 0
-        self.config_description['刷几次'] = '每循环刷多少轮后点撤离重开；0 = 一直继续挑战不撤离'
+        # 「刷几次」更名「每局轮次」+ 新增「刷几局」（2026-12-17 用户定案：与自动扼守同名同义）。
+        # 旧值迁移：__init__ 时框架还没注入 self.config，直接读保存的 JSON 把旧「刷几次」
+        # 搬进「每局轮次」默认值；旧键不在 default_config 里，框架 load_config 水合时
+        # （verify_config 只认 default_config 的键）会自动丢弃，面板不会残留幽灵选项。
+        self.default_config.pop('刷几次', None)
+        self.config_description.pop('刷几次', None)
+        migrated = None
+        try:
+            path = os.path.join('configs', f'{type(self).__name__}.json')
+            if os.path.isfile(path):
+                with open(path, encoding='utf-8') as f:
+                    saved = json.load(f)
+                v = saved.get('刷几次')
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    migrated = int(v)
+        except Exception as e:
+            logger.warning(f'旧「刷几次」迁移读取失败（用默认值）：{e}')
+        self.default_config['每局轮次'] = migrated if migrated is not None else 15
+        self.config_description['每局轮次'] = '每局打多少轮后点撤离重开（每轮=一波次+轮次结算屏）；0 = 一直继续挑战不撤离'
+        self.default_config['刷几局'] = 0
+        self.config_description['刷几局'] = '刷多少局后停止；0 = 无限循环刷'
         self.default_config['进关延迟秒'] = 2.0
         self.config_description['进关延迟秒'] = '进入关卡后先等几秒再开始走位（角色落地需要时间）'
         self.default_config['技能延迟秒'] = 1.0
@@ -136,7 +156,8 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         self.action_timeout = 20
 
         # 运行态
-        self.completed = 0            # 已完成次数（结算页/继续挑战均计 1）
+        self.completed = 0            # 本局已完成轮数（结算页/继续挑战均计 1）
+        self.completed_levels = 0     # 已完成局数（结算页点「再次进行」计 1，同扼守「刷几局」）
         self._result_counted = False  # 当前结算页是否已处理
         self._result_done_at = 0.0    # 处理时刻（5 秒后页面仍在则重试）
         self._skip_count_next = False  # 下一个结算页是失败结算（放弃重开），不计数
@@ -188,6 +209,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         # 任务启动时这里也清一次；_cycle_ending 同理为新任务起点
         self._pressed = [0] * SLOTS
         self._cycle_ending = False
+        self.completed_levels = 0  # 「刷几局」按每次启动重新计（防上次停止后残留导致立即误停）
         self.load_char()
         last_hint = 0
         while True:
@@ -247,7 +269,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                     else:
                         self.init_all()
                 elif _status == Mission.STOP:
-                    # stop_func（已完成轮数 ≥ 刷几次）在行动抉择屏触发：点撤离收尾本循环，
+                    # stop_func（已完成轮数 ≥ 每局轮次）在行动抉择屏触发：点撤离收尾本局，
                     # 委托完成界面随后点「再次进行」开下一循环，永不自停（21:42 用户定案）
                     self.quit_mission()
                     self._cycle_ending = True
@@ -270,7 +292,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
 
     def stop_func(self):
         """行动抉择弹窗出现时判断：刷满即撤离。"""
-        limit = int(self.config.get('刷几次', 0))
+        limit = int(self.config.get('每局轮次', 0))
         return limit > 0 and self.completed >= limit
 
     # ------------------------------------------------------------------
@@ -330,7 +352,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         self._next_time = [0.0] * SLOTS
 
     def _log_progress(self):
-        limit = int(self.config.get('刷几次', 0))
+        limit = int(self.config.get('每局轮次', 0))
         if limit > 0:
             self.log_info(f'本局完成：已完成 {self.completed}/{limit} 次')
         else:
@@ -360,12 +382,12 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         else:
             self.completed += 1
             self._log_progress()
-        limit = int(self.config.get('刷几次', 0))
+        limit = int(self.config.get('每局轮次', 0))
         if 0 < limit <= self.completed:
-            # 用户定案（21:42）：刷满点「撤离」收尾本循环，委托完成界面点「再次进行」
-            # 自动开下一循环，永不自停
+            # 用户定案（21:42）：刷满点「撤离」收尾本局，委托完成界面点「再次进行」
+            # 自动开下一局
             box = leave[0] if isinstance(leave, list) else leave
-            self.log_info(f'已刷满 {limit} 轮，轮次结算 -> 点「撤离」，随后再次进行开下一循环')
+            self.log_info(f'已刷满 {limit} 轮，轮次结算 -> 点「撤离」，随后再次进行开下一局')
             self.click_box(box, after_sleep=0.5)
             self._wave_done_at = time.time()  # 2 秒防抖：撤离后结算屏残留防重复计数/重复点击
             self._cycle_ending = True
@@ -426,6 +448,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
             self.init_all()  # 「再次进行」直接进关，重置走位状态
             self._expect_roulette()  # 13:15 实证：再次进行后也弹密函轮盘
             self._end_cycle_if_flagged()
+            self._count_level_end('结算 -> 再次进行')
             return True
         # OCR 未命中按钮：确认是结算页（有「退出委托」）且确认弹窗不在 → 立即按 R
         if self.ocr(box=zone, match=re.compile("退出委托"), threshold=0.6) and \
@@ -439,6 +462,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
             self.init_all()
             self._expect_roulette()  # R 重开同样弹密函轮盘
             self._end_cycle_if_flagged()
+            self._count_level_end('结算 -> R 热键')
             return True
         return False
 
@@ -457,6 +481,24 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         else:
             self.completed += 1
             self._log_progress()
+
+    def _count_level_end(self, note=''):
+        """局数计数（同自动扼守「刷几局」）：结算页点「再次进行」= 一局结束。
+
+        失败局同样计数（扼守同款口径）。刷满 N 局提示音 + 通知 + 停止任务；
+        0 = 无限。调用点必须在「再次进行」已点击之后（与扼守一致：先重开再判停，
+        游戏进下一局但任务已停，画面停在局内无副作用）。
+        """
+        self.completed_levels += 1
+        levels = int(self.config.get('刷几局', 0))
+        if 0 < levels <= self.completed_levels:
+            self.soundBeep()
+            self.log_info_notify(f'已刷满 {levels} 局探险，任务结束')
+            self.log_info(f'第 {self.completed_levels} 局结束，达到「刷几局」上限，任务停止')
+            self.disable()
+            raise TaskDisabledException
+        if note:
+            self.log_info(f'第 {self.completed_levels} 局结束：{note}')
 
     # ------------------------------------------------------------------
     # 密函流程（本任务专用，替代共享 choose_letter 的旧选格逻辑）：
@@ -955,6 +997,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                 self._skip_count_next = False  # 本结算页已由专用流程处理完毕
                 self.init_all()  # 直接进关，重置走位状态
                 self._expect_roulette()  # 再次进行后也弹密函轮盘
+                self._count_level_end('失败结算 -> 再次进行')
                 return True
             # 「退出委托」可见 = 结算页已在（官方热键 R = 再次进行），立即按
             if self.ocr(box=zone, match=re.compile("退出委托"), threshold=0.6):
@@ -963,6 +1006,7 @@ class AutoEndlessExploration(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                 self._skip_count_next = False
                 self.init_all()
                 self._expect_roulette()  # R 重开同样弹密函轮盘
+                self._count_level_end('失败结算 -> R 热键')
                 return True
             self.sleep(0.2)
         self.log_info('放弃后未见失败结算页（可能已自动退出），回到主流程继续')

@@ -2,7 +2,6 @@ import os
 
 import numpy as np
 from ok import ConfigOption
-from src.process_feature import process_feature
 
 version = "v1.0.0"
 # 不需要修改version, Github Action打包会自动修改
@@ -192,7 +191,6 @@ config = {
         "default_horizontal_variance": 0.004,  # 默认x偏移, 查找不传box的时候, 会根据coco坐标, match偏移box内的
         "default_vertical_variance": 0.004,  # 默认y偏移
         "default_threshold": 0.8,  # 默认threshold
-        "feature_processor": process_feature,
     },
     "template_tab": {
         # 默认是否生成标签枚举
