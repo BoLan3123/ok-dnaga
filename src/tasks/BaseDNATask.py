@@ -690,12 +690,24 @@ class BaseDNATask(BaseTask):
         self.genshin_interaction.move_mouse_relative(int(dx), int(dy))
 
     def try_bring_to_front(self):
+        """把游戏窗口拉回前台并返回是否真的成功（12-20 五小时卡死教训：
+        拉完必须验证 is_foreground，否则锁屏/RDP 断开下每次都白拉还不自知）。
+
+        16:14 教训：先试直接拉前台，失败才用 Alt 技巧兜底——尽量少发合成
+        Alt，避免与其他线程的真实按键拼成 Alt+Enter（Unreal 全屏切换热键，
+        会把窗口化 1600x900 切成无边框全屏 1920x1080）。"""
         if not self.hwnd.is_foreground():
             def key_press(key, after_sleep=0):
                 win32api.keybd_event(key, 0, 0, 0)
                 win32api.keybd_event(key, 0, win32con.KEYEVENTF_KEYUP, 0)
                 self.sleep(after_sleep)
 
+            try:
+                if self.hwnd.bring_to_front() and self.hwnd.is_foreground():
+                    self.sleep(0.3)
+                    return True
+            except Exception:
+                pass
             key_press(win32con.VK_MENU)
             try:
                 self.hwnd.bring_to_front()
@@ -705,6 +717,97 @@ class BaseDNATask(BaseTask):
                 key_press(win32con.VK_MENU)
                 self.hwnd.bring_to_front()
             self.sleep(0.5)
+        return self.hwnd.is_foreground()
+
+    def real_click(self, x, y, down_time=0.05):
+        """真实鼠标点击兜底（12-20 13:31 结算页连点 50 次全落空实证：
+        游戏失焦时忽略 PostMessage 鼠标消息，但真实点击=用户手动点一下，
+        必然生效且顺带把游戏窗口激活）。坐标为游戏内 (x, y)。"""
+        abs_x, abs_y = self.executor.interaction.capture.get_abs_cords(x, y)
+        win32api.SetCursorPos((abs_x, abs_y))
+        self.sleep(0.05)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        self.sleep(down_time)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        self.sleep(0.1)
+
+    def start_cursor_clip(self):
+        """把物理光标强制锁定在游戏窗口客户区内（用户 12-20 15:32 定案）。
+
+        Windows ClipCursor 系统级约束：光标被推到边界就停，物理上出不去。
+        每 0.5 秒重设一次（防游戏/其他程序重置）；相机视角不受影响——游戏
+        读的是相对位移不是绝对位置。任务结束必须 stop_cursor_clip() 释放，
+        否则用户鼠标会被困住。
+        """
+        import ctypes
+        import threading
+        import win32gui
+
+        if getattr(self, '_clip_thread', None) and self._clip_thread.is_alive():
+            return
+        self._clip_stop = threading.Event()
+        self._clip_ctypes = ctypes
+
+        class _RECT(ctypes.Structure):
+            _fields_ = [('left', ctypes.c_long), ('top', ctypes.c_long),
+                        ('right', ctypes.c_long), ('bottom', ctypes.c_long)]
+
+        self._clip_rect_cls = _RECT
+
+        def _worker():
+            while not self._clip_stop.is_set():
+                try:
+                    hwnd = self.hwnd.hwnd if self.hwnd else 0
+                    if hwnd and win32gui.IsWindow(hwnd) and not win32gui.IsIconic(hwnd):
+                        rect = win32gui.GetClientRect(hwnd)
+                        if rect[2] > 0 and rect[3] > 0:
+                            cx, cy = win32gui.ClientToScreen(hwnd, (0, 0))
+                            # 顶部收 30px（用户 16:03 定案：光标总往标题栏那排
+                            # 置顶/最小化/关闭按钮跑，压到 1600x870 一线），
+                            # 其余三边留 4px
+                            r = self._clip_rect_cls(cx + 4, cy + 30,
+                                                    cx + rect[2] - 4, cy + rect[3] - 4)
+                            ctypes.windll.user32.ClipCursor(ctypes.byref(r))
+                            # 游戏失焦/开菜单时会主动 ClipCursor(NULL) 清掉约束
+                            # （15:47 实证 0.5s 间隔仍被钻空子）：30ms 补锁 +
+                            # 光标在矩形外立刻拽回，逃脱窗口压到毫秒级
+                            x, y = win32api.GetCursorPos()
+                            if x < r.left or x > r.right or y < r.top or y > r.bottom:
+                                win32api.SetCursorPos(
+                                    ((r.left + r.right) // 2, (r.top + r.bottom) // 2))
+                except Exception:
+                    pass
+                self._clip_stop.wait(0.03)
+
+        self._clip_thread = run_in_new_thread(_worker)
+        self.log_info('已开启光标锁定：物理光标被约束在游戏画面内（任务结束自动释放）')
+
+    def stop_cursor_clip(self):
+        """解除光标锁定（任务结束时必须调用，否则用户鼠标被困在游戏里）。"""
+        ev = getattr(self, '_clip_stop', None)
+        if ev:
+            ev.set()
+        try:
+            import ctypes
+            ctypes.windll.user32.ClipCursor(None)
+        except Exception:
+            pass
+        self._clip_thread = None
+        self._clip_stop = None
+
+    def screen_locked(self):
+        """检测屏幕是否处于锁屏/RDP 断开状态（锁屏下所有输入通道必死，
+        真拉前台也无效——只能提醒用户解锁或保持远程连接）。"""
+        try:
+            import ctypes
+            # DESKTOP_READOBJECTS = 0x0002：锁屏时 OpenInputDesktop 会失败
+            h = ctypes.windll.user32.OpenInputDesktop(0, False, 0x0002)
+            if h:
+                ctypes.windll.user32.CloseDesktop(h)
+                return False
+            return True
+        except Exception:
+            return False
         
     def setup_fidget_action(self):
         if not self.enable_fidget_action:

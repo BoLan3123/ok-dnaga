@@ -72,6 +72,28 @@ class GenshinInteraction(BaseInteraction):
         else:
             time.sleep(0.02)
 
+    def _cursor_pos_in_window(self, pos):
+        """把光标落点夹进游戏窗口客户区。
+
+        12-20 用户实测反馈：后台点击后光标弹回窗外（保存的原位本就在窗外），
+        看起来像脚本失联。夹回客户区内，光标始终可见地留在游戏窗口里。
+        """
+        try:
+            hwnd = self.hwnd
+            if not hwnd or not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+                return pos
+            rect = win32gui.GetClientRect(hwnd)
+            w, h = rect[2], rect[3]
+            if w <= 0 or h <= 0:
+                return pos
+            cx, cy = win32gui.ClientToScreen(hwnd, (0, 0))
+            margin = 8
+            x = min(max(pos[0], cx + margin), cx + w - margin)
+            y = min(max(pos[1], cy + margin), cy + h - margin)
+            return (x, y)
+        except Exception:
+            return pos
+
     def operate(self, fun, block=False):
         bg = not self.hwnd_window.is_foreground()
         result = None
@@ -87,7 +109,7 @@ class GenshinInteraction(BaseInteraction):
         if bg:
             self.deactivate()
             time.sleep(0.02)
-            win32api.SetCursorPos(self.cursor_position)
+            win32api.SetCursorPos(self._cursor_pos_in_window(self.cursor_position))
             if block:
                 self.unblock_input()
         return result

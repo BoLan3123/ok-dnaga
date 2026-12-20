@@ -262,10 +262,13 @@ class CommissionsTask(BaseDNATask):
         if self.find_ui(Ui.ESC_MENU_SETTINGS, threshold=threshold):
             return True
         area = self.screen_box('ESC_MENU_AREA')
-        giveup = self.ocr(box=area, match=re.compile("放弃挑战"), threshold=0.8)
+        # 0.8 对云游戏糊帧偏严，漏检会导致调用方把开着的菜单按 Esc 关掉再重开
+        # （2026-12-19 护送实测：来回折腾 5~6 秒才点到「放弃挑战」）；双证据仍在，
+        # 「放弃挑战」与「继续游戏」须同时命中，0.65 无误报风险
+        giveup = self.ocr(box=area, match=re.compile("放弃挑战"), threshold=0.65)
         if not giveup:
             return False
-        return bool(self.ocr(box=area, match=re.compile("继续游戏"), threshold=0.8))
+        return bool(self.ocr(box=area, match=re.compile("继续游戏"), threshold=0.65))
 
     def find_reset_confirm(self, threshold=0):
         """屏幕中央确认弹窗的「确定」（用按钮左侧的金圈当判据）。
@@ -294,8 +297,13 @@ class CommissionsTask(BaseDNATask):
         found = False
         start = time.time()
         while time.time() - start < time_out:
+            # 每轮先查再按键：菜单已开但上一轮 OCR 漏检时，直接发 Esc 会把
+            # 开着的菜单关掉，白等一轮再按开（2026-12-19 护送放弃卡 5~6 秒根因）
+            if self.find_esc_menu():
+                found = True
+                break
             self.send_key("esc")
-            if self.wait_until(self.find_esc_menu, time_out=2, raise_if_not_found=False):
+            if self.wait_until(self.find_esc_menu, time_out=1, raise_if_not_found=False):
                 found = True
                 break
         else:

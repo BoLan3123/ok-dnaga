@@ -150,10 +150,10 @@ config = {
         "ratio": "16:9",  # 支持的游戏分辨率
         "min_size": (1600, 900),  # 支持的最低游戏分辨率
         "resize_to": [
-            (2560, 1440),
-            (1920, 1080),
             (1600, 900),
-        ],  # 可选, 如果非16:9自动缩放为 resize_to
+            (1920, 1080),
+            (2560, 1440),
+        ],  # 可选, 如果非16:9自动缩放为 resize_to（用户 16:11 定案：优先 1600x900）
     },
     "about": """
         <p style="color:#e6a23c;">
@@ -208,6 +208,7 @@ config = {
         ["src.tasks.AutoEndlessHold", "AutoEndlessHold"],
         ["src.tasks.AutoHoldLegacy", "AutoHoldLegacy"],
         ["src.tasks.AutoExpulsion", "AutoExpulsion"],
+        ["src.tasks.AutoEscortFarm", "AutoEscortFarm"],
         ["src.tasks.AutoEndlessExploration", "AutoEndlessExploration"],
         ["src.tasks.AutoMediation", "AutoMediation"],
     ],

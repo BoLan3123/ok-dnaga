@@ -65,6 +65,8 @@ class AutoExpulsion(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         self._next_time = [0.0] * SLOTS
         self._last_in_team_state = None  # 局内检测打点用（21:38 崩溃修复：do_run 日志直接引用必须先初始化）
         self._stuck_count = 0            # 未知界面连续等待计数（每 ~20 秒 +1）
+        self._last_progress = time.time()  # 实质进展打点（00:25 结算点击失效教训）
+        self._stall_pulls = 0              # 看门狗连续拉前台失败计数（12-20 五小时卡死教训）
 
     def run(self):
         DNAOneTimeTask.run(self)
@@ -93,6 +95,7 @@ class AutoExpulsion(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
             if _in_team_now != _last_state:
                 self.log_info(f'局内状态变化: {_last_state} -> {_in_team_now}')
                 self._last_in_team_state = _in_team_now
+                self._last_progress = time.time()
             if _in_team_now:
                 # 进了新关卡：结算页计数复位
                 self._result_counted = False
@@ -129,9 +132,33 @@ class AutoExpulsion(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                 self.log_warning(f'共享界面处理等待超时（忽略并重试）：{e}')
                 self.sleep(1)
                 continue
+            # 停滞看门狗（12-20 00:25 实测：第 101 关结算页连点「再次进行」17 次
+            # 全部落空——真实输入通道要求游戏前台，焦点被其他窗口抢走后点击无效，
+            # 结算只能等 69 秒自动退出 → 游戏流落到委托页/主城 → 死循环 14 分钟
+            # 直到用户手动停止。60 秒无实质进展 = 自动拉回前台自愈。
+            # 12-20 五小时卡死升级：拉完必须验证，失败要响铃——护送旧版盲拉
+            # 265 次全部无效（RDP 断开锁屏），无声死循环到用户手动发现）
+            _now = time.time()
+            if _now - self._last_progress > 60:
+                self._last_progress = _now
+                self.log_info_notify('任务 60 秒无实质进展 → 自动把游戏窗口拉回前台再试'
+                                     '（防点击/按键因焦点丢失而失效）')
+                if self.try_bring_to_front():
+                    self._stall_pulls = 0
+                else:
+                    self._stall_pulls += 1
+                    if self.screen_locked():
+                        self.log_info_notify('拉前台失败：检测到屏幕已锁定/RDP 已断开。'
+                                             '锁屏状态下脚本输入全部无效，请解锁屏幕'
+                                             '或保持远程桌面连接')
+                    if self._stall_pulls >= 3:
+                        self.soundBeep()
+                        self.log_info_notify('连续 3 次拉回前台失败（约 3 分钟）：请人工检查。'
+                                             '常见原因：RDP 远程断开/锁屏、全屏弹窗遮挡、游戏崩溃')
             if _status == Mission.START:
                 self.wait_until(self.in_team, time_out=30)
                 self.init_all()
+                self._last_progress = time.time()
                 self.handle_mission_start()
             elif _status == Mission.STOP:
                 pass
@@ -147,11 +174,17 @@ class AutoExpulsion(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                     last_hint = now
                     self._stuck_count += 1
                     if self._stuck_count % 3 == 0:
-                        # 未知界面连续卡住 ~60 秒：先存证据帧，再按 Esc 尝试脱困
-                        # （12-14 14:15 实证：放弃本关后停在不认识的界面干等，
-                        # 直到用户手动停止——与扼守 12-11 18:24 同款问题）
+                        # 未知界面连续卡住 ~60 秒：先存证据帧，拉回前台再按 Esc
+                        # 脱困（00:25 结算失效同因：焦点被抢时 Esc 同样落空，
+                        # 只按 Esc 不拉前台 = 白按）
                         self._dump_unknown_frame()
+                        self.try_bring_to_front()
                         self.send_key('esc')
+                    if self._stuck_count % 9 == 0:
+                        # ~3 分钟仍未脱困：响铃提醒用户，别再无声死循环
+                        self.soundBeep()
+                        self.log_info_notify('未知界面已卡约 3 分钟：游戏不在「驱离任务」开始界面。'
+                                             '证据帧已存 debug_frames/，请查看游戏停在了哪里')
 
             self.sleep(0.1)
 
@@ -164,6 +197,7 @@ class AutoExpulsion(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                 match=re.compile("再次进行"), threshold=0.8):
             self._result_counted = True
             self.completed += 1
+            self._last_progress = time.time()
             # 一局结束：重置超时看门狗（21:07 实测：第 2 局经共享「再次进行」
             # 路径重进关时不走 START 分支，start_time 残留第 1 局时刻，
             # 看门狗把结算+轮盘时间全算进去 → 第 2 局刚开打就误判超时

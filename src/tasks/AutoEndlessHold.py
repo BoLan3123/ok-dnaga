@@ -12,6 +12,8 @@
 复用 CommissionsTask 共享助手：行动抉择继续/撤离、再次进行、密函轮盘、
 放弃挑战、任务界面识别——与自动驱离同源骨架。
 """
+import ctypes
+import json
 import os
 import re
 import time
@@ -40,6 +42,18 @@ TASK_TEXT_FRAC = (0.01, 0.27, 0.30, 0.42)   # (x0, y0, x1, y1) 相对帧比例
 # 右侧掉落列表 x≥1290、底部技能栏 y>720
 PROTECT_MARKER_FRAC = (0.15, 0.15, 0.85, 0.80)
 MARKER_DIST_RE = re.compile(r'^(\d+(?:\.\d+)?)\s*米$')
+
+# ---- 新地图识别 + 专属路线回放（12-20 用户定案）----
+# 特征：进图移动阶段「前往目标点」黄标下方距离读数 = 80米（用户截图实测）。
+# 80米 → 新地图，回放路线录制器录的专属走法；非 80米 / 读不到 → 不触发，走原盲走。
+# 路线文件：mod/endless_routes/自动扼守-新地图-80米距离.json
+# （路线录制器选「自动扼守-新地图-80米距离」录制保存，回放通道自动判定：
+#   纯单键=后台消息可挂后台；含 shift/ctrl 组合键=真实按键需前台）
+NEW_MAP_ROUTE_NAME = '自动扼守-新地图-80米距离'
+NEW_MAP_ROUTE_DIR = os.path.normpath(os.path.join(
+    os.path.dirname(__file__), '..', '..', 'mod', 'endless_routes'))
+NEW_MAP_SPAWN_DIST = 80     # 新地图出生点特征距离（米）
+NEW_MAP_DETECT_S = 4.0      # 进图特征识别窗口秒（读不到距离按其他地图处理）
 
 
 class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
@@ -129,6 +143,10 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         self.runtime_state = {"start_time": 0}
         self._mission_started = False
         self._dialog_latched = False
+        self._map_route_done = False  # 新地图特征识别：每局首个移动阶段做一次
+        self._map_route_arrived = False  # 专属路线放完=已在防御点（直接进挂机）
+        self._transition_at = 0.0     # 轮次过渡完成时刻（宽限期内不盲走）
+        self._arrive_streak = 0       # 到达判定连击计数（防 OCR 瞬时漏读误判到达）
         self._reset_approach()
 
     def _reset_approach(self):
@@ -205,6 +223,134 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         if gap > 0 and time.time() - self._last_jump >= gap:
             self.send_key('space')
             self._last_jump = time.time()
+
+    def _try_new_map_route(self):
+        """进图特征识别（每局首个移动阶段做一次）：黄标下距离=80米 → 新地图。
+
+        80米 → 回放路线录制器录的专属走法；非 80米 / 读不到距离 → 其他地图，
+        本局不再触发（识别期间照常盲走，不阻塞推进）。
+        返回 True=已回放专属路线（本拍不再 _move_forward）。
+        """
+        self._map_route_done = True
+        deadline = time.time() + NEW_MAP_DETECT_S
+        dist = None
+        while time.time() < deadline:
+            if not (self.in_team() or self._hold_text_visible()):
+                return False          # 识别期间脱队，交还主循环
+            dist = self._read_protect_distance()
+            if dist is not None:
+                break
+            self.sleep(0.3)
+        if dist is None or int(dist) != NEW_MAP_SPAWN_DIST:
+            self.log_info(f'进图特征距离 '
+                          f'= {"未读到" if dist is None else f"{int(dist)}米"}'
+                          f'（≠{NEW_MAP_SPAWN_DIST}米特征）→ 其他地图，不触发专属路线')
+            return False
+        self.log_info_notify(f'进图距离 {int(dist)} 米 = 新地图特征 → 回放专属走法')
+        if not self._play_new_map_route():
+            self.log_warning(f'无「{NEW_MAP_ROUTE_NAME}」录制路线'
+                             f'（mod/endless_routes/{NEW_MAP_ROUTE_NAME}.json），'
+                             f'退回原盲走直行；用路线录制器选同名地图录制后自动生效')
+            return False
+        # 用户 03:30 定案：这张图路线放完（18.2 秒）一般就到防御点了，
+        # 不做贴近、不等到达判定，下一拍直接进技能宏挂机
+        self._map_route_arrived = True
+        return True
+
+    _VK = {'w': 0x57, 'a': 0x41, 's': 0x53, 'd': 0x44, 'space': 0x20, 'shift': 0x10,
+           'q': 0x51, 'e': 0x45, 'f': 0x46, 'r': 0x52, 'z': 0x5A, 'ctrl': 0x11,
+           'enter': 0x0D, 'tab': 0x09, 'up': 0x26, 'down': 0x28,
+           'left': 0x25, 'right': 0x27}
+
+    @staticmethod
+    def _post_key(hwnd, vk, down):
+        scan = ctypes.windll.user32.MapVirtualKeyW(vk, 0)
+        lp = 1 | ((scan & 0xFF) << 16) | ((0 if down else 3) << 30)
+        ctypes.windll.user32.PostMessageW(hwnd, 0x0100 if down else 0x0101, vk, lp)
+
+    @staticmethod
+    def _bring_game_to_front(hwnd):
+        """把游戏窗口带到前台并给焦点（真实按键回放需要）。"""
+        u = ctypes.windll.user32
+        u.ShowWindow(hwnd, 9)  # SW_RESTORE
+        fg = u.GetForegroundWindow()
+        fg_thread = u.GetWindowThreadProcessId(fg, None)
+        my_thread = ctypes.windll.kernel32.GetCurrentThreadId()
+        u.AttachThreadInput(my_thread, fg_thread, True)
+        u.SetFocus(hwnd)
+        u.SetForegroundWindow(hwnd)
+        u.AttachThreadInput(my_thread, fg_thread, False)
+
+    def _play_new_map_route(self):
+        """回放新地图专属路线（与探险 _play_recorded_route 同款时序回放）。
+
+        输入通道：路线含 shift/ctrl/alt 组合键 → 真实按键（自动置前台）；
+        纯单键 → 后台消息（可挂后台）。回放期间每 0.5 秒快检任务文本，
+        已切「保护探险家」= 走到位，提前收尾交给挂机阶段。
+        """
+        path = os.path.join(NEW_MAP_ROUTE_DIR, f'{NEW_MAP_ROUTE_NAME}.json')
+        if not os.path.exists(path):
+            return False
+        try:
+            data = json.load(open(path, encoding='utf-8'))
+        except Exception as e:
+            self.log_warning(f'[专属路线] 路线文件读取失败：{e}')
+            return False
+        events = data.get('events') or []
+        if not events:
+            return False
+        hwnd_w = self.hwnd
+        hwnd = hwnd_w.hwnd if hwnd_w else 0
+        if not hwnd:
+            self.log_warning('[专属路线] 游戏窗口未连接，跳过回放')
+            return False
+        gap_max = float(self.config.get('回放压缩空隙秒', 0.0))
+        # 自动判定通道（与探险一致）：组合键必须真实前台，纯单键后台可挂
+        has_mod = any(any(m in str(e.get('key', '')).lower()
+                          for m in ('shift', 'ctrl', 'alt')) for e in events)
+        real_input = has_mod
+        if real_input:
+            self._bring_game_to_front(hwnd)
+            time.sleep(0.6)
+        self.log_info(f'[专属路线] 回放 {NEW_MAP_ROUTE_NAME}：{len(events)} 个事件，'
+                      f'录制时长 {events[-1]["t"] / 1000:.1f} 秒'
+                      f'（{data.get("created", "?")} 录制，输入通道='
+                      f'{"真实按键前台" if real_input else "后台消息可挂后台"}）')
+        u = ctypes.windll.user32
+        t0 = time.time()
+        for ev in events:
+            t = ev['t'] / 1000.0
+            wait = t - (time.time() - t0)
+            if wait > 0:
+                if gap_max > 0 and wait > gap_max:
+                    wait = gap_max
+                end = time.time() + wait
+                next_check = 0.0
+                arrive_streak = 0
+                while time.time() < end:
+                    if time.time() >= next_check:
+                        next_check = time.time() + 0.5
+                        # 双行对照防假到达（同 _handle_hold_phase：新地图移动途中
+                        # 两行并存，只认「保护探险家」会提前误收尾）
+                        if (self._ocr_task_text('保护探险家') is not None
+                                and self._ocr_task_text('前往目标点') is None):
+                            arrive_streak += 1
+                            if arrive_streak >= 2:
+                                self.log_info('[专属路线] 走位途中已到防御点，提前收尾进挂机')
+                                return True
+                        else:
+                            arrive_streak = 0
+                    self.sleep(0.02)
+            vk = self._VK.get(str(ev.get('key', '')).lower())
+            if vk:
+                down = ev.get('type') == 'down'
+                scan = u.MapVirtualKeyW(vk, 0)
+                if real_input:
+                    u.keybd_event(vk, scan, 0 if down else 2, 0)
+                else:
+                    self._post_key(hwnd, vk, down)
+        self.log_info('[专属路线] 回放完成，接入挂机流程')
+        return True
 
     def _ocr_button(self, keyword, frac_box):
         """在指定比例区域内 OCR 找按钮文字，返回可点击的 Box，未找到返回 None。"""
@@ -294,10 +440,10 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                    0, 'protect_marker')
 
     def _read_protect_distance(self):
-        """读「保护目标」黄标下方的距离数字（米），读不到返回 None。
+        """读「保护目标/前往目标点」黄标下方的距离数字（米），读不到返回 None。
 
-        标牌与数字是两个 OCR 框：优先取与「保护目标」标签最近的 N米 框，
-        无标签时取区域内唯一的 N米 读数兜底。"""
+        标牌与数字是两个 OCR 框：优先取与标牌文字（保护目标/前往目标点）最近的
+        N米 框，无标签时取区域内唯一的 N米 读数兜底。"""
         try:
             hits = self.ocr(box=self._marker_box(), threshold=0.5)
         except Exception:
@@ -311,7 +457,7 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         for h in hits:
             name = (getattr(h, 'name', '') or '').strip()
             cx, cy = h.x + h.width / 2, h.y + h.height / 2
-            if '保护目标' in name:
+            if '保护目标' in name or '前往目标点' in name:
                 label = (cx, cy)
             m = MARKER_DIST_RE.match(name)
             if m:
@@ -429,7 +575,27 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
             self._fire_skill_slots()
             return
 
-        arrive = self._ocr_task_text('保护探险家')
+        # 新地图专属路线已放完（用户 03:30 定案：放完 18.2 秒一般就在防御点，
+        # 不贴近、不等到达判定）→ 直接进技能宏挂机
+        if self._map_route_arrived:
+            self._phase = 'protect'
+            self._approach_done = True   # 免贴近：后续 protect 拍不再 refine
+            self.log_info('[专属路线] 回放完成已在防御点 → 直接开始按键宏挂机（跳过贴近）')
+            if not self._armed:
+                delay = max(0.0, float(self.config.get('进关延迟秒', 2.0)))
+                self._next_time = [time.time() + delay] * SLOTS
+                self._armed = True
+            self._fire_skill_slots()
+            return
+
+        # 到达判定（03:21 日志实证：新地图任务列表移动途中同时挂「前往目标点」+
+        # 「保护探险家皎皎波次0/3」两行，单关键词「保护探险家」会把移动中误判
+        # 到达 → 提前收尾/贴近乱走）。改为：保护行在 且 前往行消失，连续两拍
+        # 才算到达（防 OCR 瞬时漏读「前往目标点」造成假到达）
+        arrive_raw = (self._ocr_task_text('保护探险家') is not None
+                      and self._ocr_task_text('前往目标点') is None)
+        self._arrive_streak = self._arrive_streak + 1 if arrive_raw else 0
+        arrive = arrive_raw and self._arrive_streak >= 2
 
         if arrive:
             self._phase = 'protect'
@@ -443,8 +609,15 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                 self._armed = True
             self._fire_skill_slots()
         else:
-            # 未到达：持续前进
+            # 未到达：持续前进；每局首个移动拍先做新地图特征识别（80米→专属路线）
             self._phase = 'move'
+            if not self._map_route_done and self._try_new_map_route():
+                return
+            # 轮次过渡宽限：过渡后角色原地保留在防御点（03:38 实测过渡后
+            # 3.5 秒内到达判定还在等连击确认，此间盲走 W+跳 = 无故向前跳一下），
+            # 5 秒内不盲走，原地等到达判定确认
+            if time.time() - getattr(self, '_transition_at', 0.0) < 5:
+                return
             self._move_forward()
 
     # ------------------------------------------------------------------
@@ -538,6 +711,9 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                         self._phase = None
                         self._round_start = 0.0
                         self._armed = False
+                        self._arrive_streak = 0
+                        self._map_route_arrived = False
+                        self._transition_at = time.time()
                         self._reset_approach()
                         self.log_info('轮次过渡完成，继续本局（保留轮次计数与技能配额）')
                     else:
