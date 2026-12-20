@@ -1,6 +1,7 @@
 name: Build
 
 on:
+  workflow_dispatch: # 允许 API/界面手动派发构建（tag 推送事件被限流时的备用通道）
   push:
     # Sequence of patterns matched against refs/tags
     tags:
