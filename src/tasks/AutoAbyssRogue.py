@@ -663,30 +663,22 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
     def _save_door_fail_evidence(self, tag):
         """找门失败存证：保存当前帧，供事后分析门的实际位置/可见性。"""
         try:
-            f = self._frame()
-            if f is None:
+            p = self.save_debug_frame('doorfail_%s_%s.png' % (time.strftime('%H%M%S'), tag), subdir='map_debug')
+            if p:
+                self.log_info('📸 找门失败已存证: %s' % p)
+            else:
                 self.log_info('📸 存证失败：无可用帧')
-                return
-            d = os.path.join('logs', 'map_debug')
-            os.makedirs(d, exist_ok=True)
-            p = os.path.join(d, 'doorfail_%s_%s.png' % (time.strftime('%H%M%S'), tag))
-            cv2.imwrite(p, f)
-            self.log_info('📸 找门失败已存证: %s' % p)
         except Exception as e:
             self.log_info('📸 存证异常: %s' % e)
 
     def _save_popup_evidence(self):
         """弹窗关闭失败存证：看清这个关不掉的弹窗到底是什么。"""
         try:
-            f = self._frame()
-            if f is None:
+            p = self.save_debug_frame('popupfail_%s.png' % time.strftime('%H%M%S'), subdir='map_debug')
+            if p:
+                self.log_info('📸 弹窗已存证: %s' % p)
+            else:
                 self.log_info('📸 弹窗存证失败：无可用帧')
-                return
-            d = os.path.join('logs', 'map_debug')
-            os.makedirs(d, exist_ok=True)
-            p = os.path.join(d, 'popupfail_%s.png' % time.strftime('%H%M%S'))
-            cv2.imwrite(p, f)
-            self.log_info('📸 弹窗已存证: %s' % p)
         except Exception as e:
             self.log_info('📸 弹窗存证异常: %s' % e)
 

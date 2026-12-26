@@ -428,6 +428,46 @@ class BaseDNATask(BaseTask):
         return self.find_one("track_point", threshold=threshold, box=box, template=template, frame=frame,
                              frame_processor=frame_processor, mask_function=mask_function)
 
+    def save_debug_frame(self, filename, subdir='hold_debug', keep=50):
+        """保存诊断帧到 logs/<subdir>/，并修剪目录只保留最近 keep 张 PNG。
+
+        防止排错存证无限堆积撑爆硬盘（hold_debug 曾 3 天堆到 655M）。
+        返回保存路径，失败返回 None（存证是辅助功能，绝不抛异常打断任务）。
+        """
+        try:
+            frame = self.frame
+            if frame is None:
+                return None
+            d = os.path.join('logs', subdir)
+            os.makedirs(d, exist_ok=True)
+            p = os.path.join(d, filename)
+            cv2.imwrite(p, frame)
+            self._prune_debug_dir(d, keep)
+            return p
+        except Exception as e:
+            try:
+                self.log_warning(f'诊断帧保存失败：{e}')
+            except Exception:
+                pass
+            return None
+
+    @staticmethod
+    def _prune_debug_dir(d, keep=50):
+        """按修改时间保留目录里最新的 keep 张 PNG，其余删除。"""
+        try:
+            files = [os.path.join(d, f) for f in os.listdir(d)
+                     if f.lower().endswith('.png')]
+            if len(files) <= keep:
+                return
+            files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+            for old in files[keep:]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
     def is_mouse_in_window(self) -> bool:
         """
         检测鼠标是否在游戏窗口范围内。

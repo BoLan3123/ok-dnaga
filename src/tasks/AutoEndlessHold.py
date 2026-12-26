@@ -188,11 +188,7 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         17 分钟无法自愈——先拿事实再修，证据帧用于复盘是哪张界面。）"""
         tag = time.strftime('%H%M%S')
         try:
-            frame = self.frame
-            if frame is not None:
-                d = os.path.join('logs', 'hold_debug')
-                os.makedirs(d, exist_ok=True)
-                cv2.imwrite(os.path.join(d, f'unknown_{tag}.png'), frame)
+            self.save_debug_frame(f'unknown_{tag}.png', subdir='hold_debug')
         except Exception as e:
             self.log_warning(f'诊断帧保存失败：{e}')
         try:

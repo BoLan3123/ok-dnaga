@@ -243,11 +243,7 @@ class AutoExpulsion(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         直到用户手动停止——与扼守 12-11 18:24 同款问题，先拿事实再修。）"""
         tag = time.strftime('%H%M%S')
         try:
-            frame = self.frame
-            if frame is not None:
-                d = os.path.join('logs', 'hold_debug')
-                os.makedirs(d, exist_ok=True)
-                cv2.imwrite(os.path.join(d, f'expulsion_unknown_{tag}.png'), frame)
+            self.save_debug_frame(f'expulsion_unknown_{tag}.png', subdir='hold_debug')
         except Exception as e:
             self.log_warning(f'诊断帧保存失败：{e}')
         try:
