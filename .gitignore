@@ -4,7 +4,24 @@ __pycache__/
 __pycache__
 *.pyc
 # 运行时生成的用户数据/缓存，不入库
-configs/
+# configs/ 选择性入库：任务配置（轮次/局数/技能键位等预设）随仓库分发，
+# 仅排除本机运行时状态（窗口位置/游戏路径/已读引导）
+configs/*
+!configs/
+!configs/Auto*.json
+!configs/Basic Options.json
+!configs/CommissionConfig.json
+!configs/CommissionsTask.json
+!configs/Game Hotkey Config.json
+!configs/Game Sensitivity Config.json
+!configs/KeyMacroTask.json
+!configs/Monthly Card Config.json
+!configs/Notification.json
+!configs/挂机设置.json
+configs/_ok.json
+configs/devices.json
+configs/main_window.json
+configs/tutorial_seen.json
 logs/
 cache/
 screenshots/
