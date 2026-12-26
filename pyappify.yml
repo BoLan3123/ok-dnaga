@@ -1,0 +1,11 @@
+name: "dnaga"
+uac: true
+profiles:
+  - name: "Global"
+    # 更新源：指向你自己的仓库
+    git_url: "https://github.com/BoLan3123/ok-dnaga.git"
+    main_script: "main.py"
+    requires_python: "3.12"
+    requirements: "requirements.txt"
+    use_pythonw: true
+    show_add_defender: true

@@ -1,0 +1,12 @@
+__pycache__/
+**/__pycache__/
+.venv
+__pycache__
+*.pyc
+# 运行时生成的用户数据/缓存，不入库
+configs/
+logs/
+cache/
+screenshots/
+*.log
+EBWebView/

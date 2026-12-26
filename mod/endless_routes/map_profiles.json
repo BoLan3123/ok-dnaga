@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "comment": "无尽探险地图档案：任务侧 AutoEndlessExploration 与个人录制器 route_recorder.py 共用。新增地图=加一条 profile + 放小地图模板 + 录对应路线；enabled=false 的地图不参与识别，也不会调用其动作。",
+  "route_dir": "mod/endless_routes",
+  "template_dir": "mod/explore",
+  "profiles": {
+    "探险平地": {
+      "template": "minimap_pingdi.png",
+      "route": "探险平地.json",
+      "enabled": true,
+      "note": "平地白天；正式路线已存在"
+    },
+    "探险平地暗": {
+      "template": "minimap_pingdi_dark.png",
+      "route": "探险平地暗.json",
+      "enabled": true,
+      "note": "2026-12-25 与探险平地共用同一套新录制完整动作（19:05 重录版副本）"
+    },
+    "探险高台": {
+      "template": "minimap_gaotai_explore.png",
+      "route": "探险高台.json",
+      "enabled": true,
+      "note": "2026-12-25 17:14 用户提供高台关卡截图，已裁 (8,30)-(178,200) 170x170 灰度小地图模板；专属动作路线 探险高台.json 待用录制器重录（旧 .bak-* 不自动转正，缺失时放弃重开绝不混用）"
+    }
+  }
+}
