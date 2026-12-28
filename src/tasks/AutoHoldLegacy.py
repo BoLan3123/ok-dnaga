@@ -63,10 +63,11 @@ class AutoHoldLegacy(AutoEndlessHold):
         # 路线由用户录制到准确点位：默认关闭到达后的 OCR 贴近移动（0=不贴近），
         # 防止旧地图上盲走 W 出位；需要贴近时可在配置里手动调大
         self.default_config['到达距离米'] = 0.0
-        self.config_description['到达距离米'] = ('到达防御点后继续贴近目标的距离(米)；'
-                                                '0=不贴近（旧地图路线已录到点位，推荐保持 0）')
+        self.config_description['到达距离米'] = ('移动途中黄标距离 ≤ 此米数即停下开始挂机'
+                                                '（提前到达判据；进入挂机后角色不再移动）')
         # 路线回放通道/压缩选项已随父类 12-25 定案移除（固定后台消息+完全按录制时序回放）
-        self.default_config.pop('跳跃间隔秒', None)   # 不再盲走，跳跃无意义
+        # 23:48 用户定案：OCR 兜底寻路的移动参数（前进脉冲秒/跳跃间隔秒）恢复
+        # 面板可配，默认值与「自动扼守（新地图）」完全一致（0.45s / 1.5s），不再 pop
 
         self._no_walk = False         # True=抑制父类盲走（路线已回放、等到达文本）
         self._route_played = False    # 本轮路线是否已回放（每轮重进图后复位）
@@ -94,13 +95,20 @@ class AutoHoldLegacy(AutoEndlessHold):
             self._route_played = False
         self._ocr_fallback = False
 
+    def do_run(self):
+        # 23:05 实证修复：任务停止重开沿用同一实例，_ever_positioned 残留
+        # True → init_all 站位锁存直接标「已在防御点」→ 纯放宏不寻路 →
+        # 70 秒超时。每次任务启动强制干净开局；局内轮次过渡的锁存语义
+        # 不受影响（锁存在 init_all/_reset_approach 层，启动只清这一次）
+        self._ever_positioned = False
+        super().do_run()
+
     def _move_forward(self):
         """旧地图版：路线回放后的等待期绝不盲走。
 
         父类「未到达」分支每帧调 _move_forward 盲走 W——新地图靠 OCR 判定
         持续前进没问题；旧地图角色已被路线带到防御点，等待「保护探险家」
-        文本切换期间任何多余移动都可能出位。protect 阶段的贴近移动
-        （_refine_approach，默认关）不受影响。
+        文本切换期间任何多余移动都可能出位。
         """
         if self._no_walk:
             return

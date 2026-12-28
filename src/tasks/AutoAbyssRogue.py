@@ -357,6 +357,8 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                     win32gui.MoveWindow(hwnd, wl, wt, BASE_W + border_w, BASE_H + border_h, True)
                     self.sleep(1.2)
             except Exception as e:
+                if isinstance(e, TaskDisabledException):
+                    raise  # 停止信号不可吞（12-27 用户反馈按停止不停）
                 self.log_info(f'⚠️ 调整游戏窗口尺寸失败: {e}')
                 return False
             self.next_frame()
@@ -396,6 +398,10 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                 rounds += 1
                 self._require_720p()  # 每轮校验：中途改了窗口尺寸也能自动拉回
                 self._last_progress_ts = time.time()
+                # 2026-12-27：开局场景闸门——上一轮弃局失败留下的残局
+                # （层间界面/挂着菜单/死亡画面）不许直接开跑，先救援到
+                # 结算屏/深渊入口再开局（13:56 雪崩的根源之一）
+                self._scene_rescue()
                 self.log_info(f'========== 第 {rounds} 轮迷津开始 ==========')
                 success = self.run_one_rogue()
                 self._last_progress_ts = time.time()
@@ -405,10 +411,35 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                     break
                 if not success:
                     if self.critical_failure_:
-                        # kdg 原版此处重启游戏进程；dnaga 版改为通知用户手动处理
                         self.critical_failure_ = False
-                        self.log_info('❌ 进入深渊关键失败（kdg 原版会重启游戏，此处需手动检查游戏界面），任务停止')
-                        self.log_info_notify('自动迷津：进入深渊失败，请检查游戏界面后重新启动任务')
+                        # 【保险丝 2026-12-27】不再一次性躺平（昨夜 03:28 停止后
+                        # 空转 6 小时到用户手动重启）。关键失败后自动重试：
+                        # 等待(2 分钟起逐次翻倍) → 强制前台 → 输入活性测试 →
+                        # 通过则重开新一轮；5 次全失败才响铃真正停止。
+                        # 等待期间压制兜底线程（防止盲按 X 干扰活性测试）。
+                        self._wd_suppress = True
+                        recovered = False
+                        try:
+                            for retry in range(1, 6):
+                                wait_min = 2 * (2 ** (retry - 1))  # 2/4/8/16/32
+                                self.log_info(
+                                    f'❌ 进入深渊关键失败（kdg 原版会重启游戏，'
+                                    f'此处自动重试），{wait_min} 分钟后第 {retry}/5 次重试')
+                                self.log_info_notify(
+                                    f'自动迷津：关键失败，{wait_min} 分钟后自动重试 {retry}/5')
+                                self.soundBeep(1)
+                                self.sleep(wait_min * 60)
+                                if self._input_alive_check():
+                                    self.log_info('✓ 输入活性正常，自动恢复挂机')
+                                    recovered = True
+                                    break
+                                self.log_info('   输入仍无响应，继续等待...')
+                        finally:
+                            self._wd_suppress = False
+                        if recovered:
+                            continue
+                        self.log_info('❌ 5 次自动重试均失败，任务停止（需手动检查游戏界面）')
+                        self.log_info_notify('自动迷津：5 次重试失败，请检查游戏界面后重新启动任务')
                         self.soundBeep(3)
                         break
                     self.log_info('❌ 本轮迷津失败，继续下一轮')
@@ -514,7 +545,9 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                 self.log_info('>>> 检测到窗口未激活，正在激活...')
                 self.hwnd.bring_to_front()
                 self.sleep(0.15)
-        except Exception:
+        except Exception as e:
+            if isinstance(e, TaskDisabledException):
+                raise  # 停止信号不可吞
             pass
 
     def _window_gone(self):
@@ -594,9 +627,16 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                                   f"expected={plan['expected']} stop={plan['stop_image']}")
                     if plan['valid']:
                         break
-                    self.log_info('   [找门] 计划无效，尝试 右转')
-                    self.show_z()
-                    self._move_mouse(100, 0)
+                    if i == 0:
+                        # 【层间过渡 2026-12-27】33/33 收集完进入下层时，门要等几秒
+                        # 才刷出（昨夜 03:02/03:26 存证画面无门即弃局，每轮浪费
+                        # 2-3 分钟）。首次未命中先等 5 秒原角度重扫，不动视角。
+                        self.log_info('   [找门] 未命中，等 5 秒（层间过渡可能未刷门）后重扫')
+                        self.sleep(5)
+                    else:
+                        self.log_info('   [找门] 计划无效，尝试 右转')
+                        self.show_z()
+                        self._move_mouse(100, 0)
                 if not plan['valid']:
                     self.log_info('❌ 未识别到目标，找门失败')
                     door_color = ''
@@ -792,6 +832,20 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
         x0, x1 = int(round(600 * w / BASE_W)), int(round(1280 * w / BASE_W))
         return float(frame[y0:y1, x0:x1].mean()) < 75.0
 
+    def _reward_popup_present(self):
+        """奖励展示弹窗（获得烛芯/遗物/组合等，用户定案 2026-12-27 全都要清）：
+        全屏暗化遮罩盖住局内 HUD，中央区域显著变暗。
+        实测（2026-12-27 存证帧）：烛芯 75 / ESC菜单 87 / 正常局内 127，
+        阈值取 105（用户定案调低）覆盖暗色卡片弹窗；
+        ESC 菜单由调用方用 _overlay_present 排除（菜单走点退出结算路径，不能猛击）。"""
+        frame = self._frame()
+        if frame is None or frame.size == 0:
+            return False
+        h, w = frame.shape[:2]
+        y0, y1 = int(round(200 * h / BASE_H)), int(round(520 * h / BASE_H))
+        x0, x1 = int(round(420 * w / BASE_W)), int(round(860 * w / BASE_W))
+        return float(frame[y0:y1, x0:x1].mean()) < 105.0
+
     def _confirm_dialog_visible(self):
         """退出确认框红幅「提前结算将…」：红色通道显著高于绿色。"""
         frame = self._frame()
@@ -811,8 +865,144 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                 self.log_info('>>> 游戏窗口不在前台，激活...')
                 self.hwnd.bring_to_front()
                 self.sleep(1.0)
-        except Exception:
+        except Exception as e:
+            if isinstance(e, TaskDisabledException):
+                raise  # 停止信号不可吞
             pass
+
+    def _exit_from_open_menu(self):
+        """菜单已开状态下直接撤离：点「退出并结算」→确认框「确定」→等结算屏。
+        （2026-12-27 教训：菜单开着时再按 ESC 是把菜单关掉——ESC 是翻转开关，
+        上午 11:12-11:40 活性测试 5 连败正是反复按 ESC 翻烧饼导致的。）"""
+        self._click(*POS_EXIT_SETTLE)
+        for _ in range(16):
+            self.sleep(0.5)
+            if self._find('结算')[0] or self._find('深渊')[0]:
+                self.log_info('✓ 撤离成功，已回结算/主城')
+                self._last_progress_ts = time.time()
+                return True
+            if self._confirm_dialog_visible():
+                m, mx, my = self._find('确定')
+                if m:
+                    self._click(mx, my)
+                else:
+                    self._click(*POS_CONFIRM_OK)
+        self.log_info('⚠️ 菜单已开但撤离未确认，交由主流程处理')
+        return False
+
+    def _input_alive_check(self):
+        """输入活性测试（2026-12-27 保险丝配套，同日二次修正）：
+        - 画面已在结算屏/深渊主界面 → 直接通过；
+        - 先猛击清掉奖励弹窗（烛芯/遗物/组合），杜绝 ESC 被弹窗吞掉；
+        - 菜单已开 = 之前 ESC 生效的直接证据 → 不再按 ESC 翻转，直接点
+          「退出并结算」撤离回主城（顺便为重开新一轮铺路）；
+        - 菜单没开才发一次 ESC，弹出后同样直接撤离。"""
+        try:
+            self._force_foreground()
+            self.sleep(1.5)
+            if self._find('结算')[0] or self._find('深渊')[0]:
+                self.log_info('   [活性] 检测到主界面/结算屏，游戏画面正常')
+                return True
+            if self._reward_popup_present():
+                self.log_info('   [活性] 检测到奖励弹窗（烛芯/遗物等），猛击清理...')
+                self.handle_popup()
+            if self._overlay_present():
+                self.log_info('   [活性] ESC 菜单已处于打开状态（之前的按键生效了），直接撤离')
+                return self._exit_from_open_menu()
+            self._press('esc', 0.1)
+            self.sleep(2.0)
+            if self._overlay_present():
+                self.log_info('   [活性] ESC 菜单正常弹出，输入通道存活；顺手撤离回主城')
+                return self._exit_from_open_menu()
+            self.log_info('   [活性] ESC 未打开菜单（输入可能失效或处于特殊界面）')
+            return False
+        except Exception as e:
+            if isinstance(e, TaskDisabledException):
+                raise  # 停止信号不可吞（活性测试裹着撤离全流程，最容易吞停止）
+            self.log_info(f'   [活性] 测试异常: {e!r}')
+            return False
+
+    def _try_exit_settle_click(self):
+        """点「退出并结算」→ 确认框「确定」→ 等结算屏。返回 True=已触发/到位。
+
+        2026-12-27 14:2x 教训（13:56 弃局 4 连败事故）：弃局循环里"判定菜单
+        没开就 continue"会翻烧饼——菜单实际开着但判定漏掉时，永远走不到
+        点按钮那步。现在无论菜单判定结果如何都执行本点击：菜单没开时
+        点的是场景空地（无害），开着则直接命中。
+        防误点保护：走到本流程的前提是「结算/深渊」均未检测到——主城必有
+        深渊入口，检测不到即说明在局内/层间，盲点「退出并结算」安全；
+        主城场景在救援入口处就会被深渊检测拦截，不会走到这里。"""
+        self._click(*POS_EXIT_SETTLE)
+        dialog = False
+        for w in range(10):
+            self.sleep(0.5)
+            if self._find('结算')[0] or self._find('深渊')[0]:
+                self.log_info('✓ 已触发退出并结算')
+                self._last_progress_ts = time.time()
+                return True
+            if self._confirm_dialog_visible():
+                dialog = True
+                break
+            if w == 5 and self._overlay_present():
+                self.log_info('   确认框未出现且菜单仍开，补点一次退出按钮')
+                self._click(*POS_EXIT_SETTLE)
+        if not dialog:
+            return False
+        self.log_info('>>> 检测到退出确认框，点击确定')
+        m3, mx3, my3 = self._find('确定')
+        if m3:
+            self._click(mx3, my3)
+        else:
+            self._click(*POS_CONFIRM_OK)
+        start = time.time()
+        while time.time() - start < 20.0:
+            if self._find('结算')[0] or self._find('深渊')[0]:
+                self.log_info('✓ 已触发退出并结算')
+                self._last_progress_ts = time.time()
+                return True
+            if self._confirm_dialog_visible():
+                self._click(*POS_CONFIRM_OK)
+            self.sleep(0.5)
+        return False
+
+    def _scene_rescue(self, max_attempts=3):
+        """开局前场景闸门（2026-12-27 13:56 教训：弃局失败后带病开下一轮，
+        层间残局被误判成主城 → 世界流程 → 找不到深渊入口 → 关键失败雪崩）。
+        每轮开始确认处于 结算屏/深渊入口 可开局状态；不干净则救援：
+        弹窗猛击 → ESC 菜单区分处理（相机=主城收起；退出=局内撤离）→
+        无菜单响应按 X（死亡画面）。返回 True=场景可开局。"""
+        for attempt in range(1, max_attempts + 1):
+            self._force_foreground()
+            self.sleep(1.0)
+            if self._find('结算')[0] or self._find('深渊')[0]:
+                if attempt > 1:
+                    self.log_info('✓ [开局检查] 场景救援成功，已回到可开局状态')
+                    self._last_progress_ts = time.time()
+                return True
+            self.log_info(f'   [开局检查] 场景不干净（第{attempt}/{max_attempts}次），执行救援')
+            if self._reward_popup_present():
+                self.log_info('   [开局检查] 有奖励弹窗（烛芯/遗物等），猛击清理')
+                self.handle_popup()
+                if self._find('结算')[0] or self._find('深渊')[0]:
+                    return True
+            if self._overlay_present():
+                # 「退出」/「相机」模板在当前游戏版本已失效（实测+FSM 注释佐证），
+                # 改用场景语义区分：走到这里说明结算/深渊都没检测到——主城必有
+                # 深渊入口，检测不到即在局内/层间，菜单必含「退出并结算」→ 撤离
+                self.log_info('   [开局检查] ESC菜单开着且非主城（无深渊入口），撤离回结算')
+                self._exit_from_open_menu()
+                continue
+            self._press('esc', 0.1)
+            self.sleep(2.0)
+            if self._overlay_present():
+                self.log_info('   [开局检查] ESC打开菜单（局内），撤离回结算')
+                self._exit_from_open_menu()
+                continue
+            self.log_info('   [开局检查] ESC无菜单响应（死亡画面/加载中），盲按 X 后重试')
+            self._press('x', 1.0)
+            self.sleep(2.0)
+        self.log_info('⚠️ [开局检查] 救援未确认成功，仍尝试开局（失败由保险丝兜底）')
+        return False
 
     def abandon_run_exit(self):
         """放弃本轮迷津：ESC → 确认菜单已开 → 点「退出并结算」→ 确认框点「确定」→ 等结算屏。
@@ -828,45 +1018,31 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
         try:
             self._force_foreground()
             self.sleep(2.0)  # 等进门加载/过场结束（此时段输入会被游戏忽略）
+            # 2026-12-27：先猛击清掉奖励弹窗（烛芯/遗物/组合）——上午 11:09 弃局
+            # ESC×4 全被挂着的烛芯界面吞掉，连判 4 次「菜单未打开」后放弃本轮
+            if self._reward_popup_present():
+                self.log_info('   检测到奖励弹窗，先猛击清理再开菜单')
+                self.handle_popup()
             for i in range(4):
                 if self._find('结算')[0] or self._find('深渊')[0]:
                     self.log_info('✓ 检测到结算屏/大世界，退出已生效')
                     self._last_progress_ts = time.time()
                     return True
-                self._press('esc', 0.1)
-                self.sleep(2.0)
-                if not self._overlay_present():
-                    self.log_info(f'   ESC菜单未打开（第{i + 1}次，可能仍在加载），重试')
-                    continue
-                self._click(*POS_EXIT_SETTLE)
-                dialog = False
-                for w in range(10):
-                    self.sleep(0.5)
-                    if self._confirm_dialog_visible():
-                        dialog = True
-                        break
-                    if w == 5 and self._overlay_present():
-                        self.log_info('   确认框未出现且菜单仍开，补点一次退出按钮')
-                        self._click(*POS_EXIT_SETTLE)
-                if not dialog:
-                    self.log_info(f'   第{i + 1}/4 次退出未生效（未见确认框），重试')
-                    continue
-                self.log_info('>>> 检测到退出确认框，点击确定')
-                m, mx, my = self._find('确定')
-                if m:
-                    self._click(mx, my)
+                # 2026-12-27：ESC 是翻转开关——菜单已开时再按会把菜单关掉，
+                # 必须先查状态再决定按不按（上午活性测试 5 连败的根源）
+                if self._overlay_present():
+                    self.log_info(f'   ESC菜单已开（第{i + 1}轮检查），直接点退出并结算')
                 else:
-                    self._click(*POS_CONFIRM_OK)
-                start = time.time()
-                while time.time() - start < 20.0:
-                    if self._find('结算')[0] or self._find('深渊')[0]:
-                        self.log_info('✓ 已触发退出并结算')
-                        self._last_progress_ts = time.time()
-                        return True
-                    if self._confirm_dialog_visible():
-                        self._click(*POS_CONFIRM_OK)
-                    self.sleep(0.5)
-                self.log_info(f'   第{i + 1}/4 次退出未生效，重试')
+                    self._press('esc', 0.1)
+                    self.sleep(2.0)
+                # 2026-12-27 14:2x：无论菜单判定结果如何都执行退出点击
+                # （盲点兜底）。13:56 事故：菜单实际开着但判定连续漏掉，
+                # 4 轮循环全在按 ESC 翻烧饼，从未走到点按钮那步 → 弃局
+                # 失败 → 带病开下一轮 → 雪崩。
+                if self._try_exit_settle_click():
+                    return True
+                self.log_info(f'   第{i + 1}/4 次退出未生效，清弹窗后重试')
+                self.handle_popup()  # 新弹出的奖励弹窗（烛芯/遗物等）会吞 ESC，先清掉
             self._press('esc', 0.1)
             self.log_info('⚠️ 退出并结算未生效（菜单/确认框均未按预期出现，请截图游戏画面）')
             return False
@@ -946,7 +1122,9 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                 self.sleep(0.8)
             self.sleep(0.1)
             return True
-        except Exception:
+        except Exception as e:
+            if isinstance(e, TaskDisabledException):
+                raise  # 停止信号不可吞
             return False
 
     def blue_yellow_door_short(self):
@@ -1228,6 +1406,8 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
         # 复苏兜底：色点失配（如暂离同款 UI 改版）时，10 秒无识别进展盲按 X
         last_progress = combat_start
         last_blind_x = 0.0
+        blind_x_saved_ = False     # 死亡画面存证（每场战斗一张）
+        self._combat_revive_retry_ = False  # 超时复苏重打（每场战斗限一次）
         zx, zy = self._to_abs(400, 700)
 
         base_targets = ['复苏', '结算', '深渊', 'Z', '完成', '消散了']
@@ -1280,6 +1460,16 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                 # ===== 苏乙：JS battleLoop 逻辑 =====
                 st = self.check_state()
                 now_t = time.time()
+                if st == 'dead':
+                    self.log_info('💀 普通战斗：检测到角色死亡（复苏机会仍在），按 X 复苏')
+                    self._press('x', 1.0)
+                    self.sleep(3)
+                    continue
+                if st == 'esc_menu':
+                    self.log_info('   普通战斗：ESC菜单意外打开，收掉')
+                    self._press('esc', 0.1)
+                    self.sleep(0.8)
+                    continue
                 if st == 'buff':
                     self.q_buff_streak_ += 1
                     if self.q_buff_streak_ >= 3 and now_t >= self.last_buff_handled_:
@@ -1332,12 +1522,29 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
 
             if current_time - last_progress >= 10.0 and current_time - last_blind_x >= 10.0:
                 self.log_info('💀 10 秒无任何识别进展（疑似角色死亡但复苏点未命中），盲按 X 尝试复苏')
+                # 2026-12-27：死亡画面存证——13:55/12:54 两次"复苏点未命中"
+                # 都没有留下画面样本，无法校准复苏色点。每场战斗只存第一张。
+                if not blind_x_saved_:
+                    self.save_debug_frame('blindx_%s.png' % time.strftime('%H%M%S'), subdir='map_debug')
+                    blind_x_saved_ = True
                 self._press('x', 1.0)
                 self.sleep(2.0)
                 last_blind_x = current_time
                 last_progress = time.time()
 
             self.sleep(0.05)
+        # 2026-12-27：超时先重识别再弃局——死亡画面 ESC 无效，直接弃局
+        # 会浪费整轮（13:55 第 5 门超时 → 弃局失败 → 带病开局 → 雪崩）。
+        # 死亡且复苏机会仍在 → 按 X 复苏后重打一轮（限一次，防无限递归）；
+        # 其他情况照常超时，交弃局流程。
+        self.sleep(3.0)
+        st_timeout = self.check_state()
+        if st_timeout == 'dead' and not self._combat_revive_retry_:
+            self.log_info('   [超时重识别] 死亡画面且复苏机会仍在，按 X 复苏后重打本轮战斗')
+            self._press('x', 1.0)
+            self.sleep(2.0)
+            self._combat_revive_retry_ = True
+            return self.normal_combat()
         self.log_info('⚠️ 普通战斗超时（60秒），结束战斗')
         return 'timeout'
 
@@ -1364,6 +1571,8 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
         last_lock_time = time.time()
         q_ready_streak = 0
         crystal = False
+        blind_x_saved_ = False              # 死亡画面存证（每场战斗一张）
+        self._combat_revive_retry_ = False  # 超时复苏重打（每场战斗限一次）
         # 复苏兜底：10 秒无识别进展盲按 X（与 normal_combat 同款）
         last_progress = combat_start
         last_blind_x = 0.0
@@ -1503,6 +1712,16 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                 # ===== 苏乙 Boss 战（JS battleLoop 对齐）=====
                 st = self.check_state()
                 now_t = time.time()
+                if st == 'dead':
+                    self.log_info('💀 Boss战：检测到角色死亡（复苏机会仍在），按 X 复苏')
+                    self._press('x', 1.0)
+                    self.sleep(3)
+                    continue
+                if st == 'esc_menu':
+                    self.log_info('   Boss战：ESC菜单意外打开，收掉')
+                    self._press('esc', 0.1)
+                    self.sleep(0.8)
+                    continue
                 if st == 'buff':
                     self.q_buff_streak_ += 1
                     if self.q_buff_streak_ >= 3 and now_t >= self.last_buff_handled_:
@@ -1572,13 +1791,25 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
 
             if current_time - last_progress >= 10.0 and current_time - last_blind_x >= 10.0:
                 self.log_info('💀 10 秒无任何识别进展（Boss战，疑似死亡但复苏点未命中），盲按 X 尝试复苏')
+                if not blind_x_saved_:
+                    self.save_debug_frame('blindx_boss_%s.png' % time.strftime('%H%M%S'), subdir='map_debug')
+                    blind_x_saved_ = True
                 self._press('x', 1.0)
                 self.sleep(2.0)
                 last_blind_x = current_time
                 last_progress = time.time()
 
             self.sleep(0.05)
-
+        # 2026-12-27：与普通战斗同款——超时先重识别，死亡且复苏仍在则
+        # 复苏后重打一轮（限一次），其他照常超时交弃局流程。
+        self.sleep(3.0)
+        st_timeout = self.check_state()
+        if st_timeout == 'dead' and not self._combat_revive_retry_:
+            self.log_info('   [超时重识别] Boss战死亡画面且复苏机会仍在，按 X 复苏后重打')
+            self._press('x', 1.0)
+            self.sleep(2.0)
+            self._combat_revive_retry_ = True
+            return self.boss_combat()
         return 'timeout'
 
     # ==================================================================
@@ -1590,6 +1821,13 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
         if frame is None or frame.size == 0:
             return 'unknown'
         sx, sy = self._frame_width() / BASE_W, self._frame_height() / BASE_H
+
+        # 死亡优先判定（2026-12-27 实锤修复）：死亡画面带暗化遮罩，
+        # 会同时满足 buff 分支的黑点组合 → 误判 buff → 按 ESC 打开菜单
+        # → 菜单盖住复苏按钮 → 盲按 X 全部无效 → 卡几十秒到结算退出
+        # （12:54 事故全程）。复苏命中必须最先返回，压过一切状态。
+        if self.abyss.find(frame, '复苏')[0]:
+            return 'dead'
 
         def px(x, y):
             ix, iy = int(round(x * sx)), int(round(y * sy))
@@ -2206,12 +2444,21 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
         猛击策略（用户定案 16:38）：连点不停手——每轮 6 连击（间隔仅 0.15s，
         约 0.9 秒一轮）后才做一次快速复查，弹窗消失即停，否则继续下一轮
         猛击。后台帧延迟 2-5 秒，逐击复查毫无意义且拖慢节奏；多补的点击
-        落在空白处/局内地面均无害。30 秒预算兜底+存证。"""
-        results = self._find_any(['空白1', '空白2', 'Z'])
+        落在空白处/局内地面均无害。30 秒预算兜底+存证。
+        2026-12-27：ESC 菜单开着时必须让位（中央暗化亮度 87 同样 <105，
+        会误入猛击分支）——菜单走「点退出并结算」路径，猛击点空白只会把
+        菜单点没，让撤离流程找不到菜单。"""
+        if self._overlay_present():
+            return False  # ESC 菜单开着：不猛击，交给退出结算流程处理
+        results = self._find_any(['空白1', '空白2', 'Z', '复苏'])
         m1 = results.get('空白1', (False,))[0]
         m2 = results.get('空白2', (False,))[0]
         m3 = results.get('Z', (False,))[0]
-        if not ((m1 or m2) and not m3):
+        m_rev = results.get('复苏', (False,))[0]
+        # 2026-12-27：烛芯/遗物/组合等暗色卡片弹窗上「空白1/空白2」色点不命中
+        # （实测全 False），补中央暗化遮罩亮度判定（阈值 105，用户定案）。
+        # 复苏（死亡画面）同样是暗化遮罩，猛击对死亡无效——交给复苏流程
+        if not (((m1 or m2) or self._reward_popup_present()) and not m3 and not m_rev):
             return False
         self.log_info('>>> 检测到弹窗')
         t0 = time.time()
@@ -2229,11 +2476,12 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
                 self._click(p[0], p[1])
                 self.sleep(0.15)
             # 快速复查（帧有 2-5 秒延迟，复查只决定是否继续猛击）
-            results = self._find_any(['空白1', '空白2', 'Z'])
+            results = self._find_any(['空白1', '空白2', 'Z', '复苏'])
             m1 = results.get('空白1', (False,))[0]
             m2 = results.get('空白2', (False,))[0]
             m3 = results.get('Z', (False,))[0]
-            if not ((m1 or m2) and not m3):
+            m_rev = results.get('复苏', (False,))[0]
+            if not (((m1 or m2) or self._reward_popup_present()) and not m3 and not m_rev):
                 self.log_info('✓ 空白弹窗已关闭（耗时 %.1f 秒，共 %d 击）'
                               % (time.time() - t0, i))
                 return True
@@ -2295,6 +2543,11 @@ class AutoAbyssRogue(DNAOneTimeTask, BaseDNATask):
         self._wd_suppress = True   # FSM 流程自己管理菜单，兜底线程让位
         try:
             self.log_info('>>> 检测当前场景...')
+            # 2026-12-27：先清奖励弹窗（烛芯/遗物/组合）——暗化遮罩盖屏时
+            # Z/完成等色点判定全部失真，11:09 曾把局内误判成主城走错流程
+            if self._reward_popup_present():
+                self.log_info('   检测到奖励弹窗遮罩，先猛击清理')
+                self.handle_popup()
             for _ in range(3):
                 m, _, _ = self._find('深渊')
                 if m:

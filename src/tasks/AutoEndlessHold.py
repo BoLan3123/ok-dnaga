@@ -89,8 +89,10 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         self.default_config['进关延迟秒'] = 2.0
         self.config_description['进关延迟秒'] = '进入关卡后先等几秒再开始移动（角色落地需要时间）'
         self.default_config['到达距离米'] = 4.0
-        self.config_description['到达距离米'] = ('到达防御点后继续贴近目标，距离小于该值(米)才停（'
-                                                 '游戏文本切「保护探险家」时通常还有 7-8 米）；0=不贴近')
+        self.config_description['到达距离米'] = ('移动途中黄标距离 ≤ 此米数即停下开始挂机'
+                                                '（提前到达判据；进入挂机后角色不再移动）')
+        self.default_config['前进脉冲秒'] = 0.45
+        self.config_description['前进脉冲秒'] = '寻路移动时每次按住 W 的秒数（移动节奏主旋钮）'
         self.default_config['跳跃间隔秒'] = 1.5
         self.config_description['跳跃间隔秒'] = '移动途中跳跃间隔秒（0=不跳，遇障碍可调小）'
         for i in range(1, SLOTS + 1):
@@ -239,7 +241,8 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
 
     def _move_forward(self):
         """朝目标点前进：W 脉冲 + 定时跳跃（后台消息单键，可挂后台）。"""
-        self.send_key('w', down_time=0.45)
+        pulse = max(0.1, float(self.config.get('前进脉冲秒', 0.45)))
+        self.send_key('w', down_time=pulse)
         gap = max(0.0, float(self.config.get('跳跃间隔秒', 1.5)))
         if gap > 0 and time.time() - self._last_jump >= gap:
             self.send_key('space')
@@ -587,60 +590,14 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
         return min(dists, key=lambda d: (d[0] - cx) ** 2 + (d[1] - cy) ** 2)[2]
 
     def _refine_approach(self):
-        """到达防御点后继续贴近：黄标距离 > 「到达距离米」时继续 W 脉冲。
+        """00:29 用户定案：进入挂机后绝不移动（旧地图/新地图统一）。
 
-        保护目标位置固定（用户 23:12 定案：第一波站稳后全程不用动）。
-        铁律：**读不到距离数字绝不移动**——23:02 实证轮 5-9 黄标不渲染数字，
-        旧逻辑宽限期内盲走 W 累计把角色推出 ~40 米（用户看到"跑出去"），
-        第 10 波才又追回来。只有读到数字且 >阈值才走；越过后 2 米即停防走过头。
+        到位由移动阶段保证：每拍读黄标距离，≤「到达距离米」提前进入挂机
+        （见 _handle_hold_phase 移动分支）；文本判定到达兜底。protect 阶段
+        只放技能宏，任何情况下不再走动——原贴近逻辑废弃（距离读数波动/
+        轮次过渡复位会让贴近复活，00:26 实证挂机途中前移）。
         """
-        if self._approach_done:
-            return
-        # 12-21 站位锁存双保险：站好位后绝不贴近移动（过渡后 _reset_approach
-        # 会把 _approach_done 清 False，靠本守卫挡住）
-        if getattr(self, '_new_map_no_move', False):
-            return
-        limit = float(self.config.get('到达距离米', 4.0))
-        if limit <= 0:   # 0=不贴近，保持旧行为
-            self._approach_done = True
-            return
-        now = time.time()
-        if self._refine_started == 0.0:
-            self._refine_started = now
-            self._refine_last_seen = now   # 首帧先给宽限，否则 now-0>3 会立即误判「读不到」
-        dist = self._read_protect_distance()
-        if dist is not None:
-            self._refine_last_seen = now
-            if self._refine_min is None or dist < self._refine_min:
-                self._refine_min = dist
-                if dist > limit:
-                    self.log_info(f'目标距离 {dist:g} 米，开始贴近（目标 ≤{limit:g} 米）')
-            if dist <= limit:
-                self._approach_done = True
-                self.log_info(f'已贴近目标（距离 {dist:g} 米 ≤ {limit:g} 米），停止移动开始挂机')
-                return
-            if dist > self._refine_min + 2:
-                self._approach_done = True
-                self.log_warning(f'贴近移动越过最近点（最近 {self._refine_min:g} 米，'
-                                 f'当前 {dist:g} 米），停止移动防走出范围')
-                return
-            self._move_forward()
-            return
-        # 距离读不到：黄标与任务关键词都消失（新一轮/界面切换）→ 立即结束贴近
-        hits = self._task_text_hits()
-        if not any(('目标点' in (getattr(h, 'name', '') or '')
-                    or '探险家' in (getattr(h, 'name', '') or '')
-                    or '保护目标' in (getattr(h, 'name', '') or '')) for h in hits):
-            self._approach_done = True
-            return
-        # 读不到距离：**原地防守，绝不盲走**（23:02 实证：黄标常不渲染数字，
-        # 盲走 W 会把角色推离固定目标）。宽限 10 秒后本波放弃贴近；
-        # 数字稍后才渲染也没关系，下一帧读到会继续走
-        if now - self._refine_last_seen > 10.0:
-            self._approach_done = True
-            self.log_info('目标距离未读到，原地防守（不盲走）')
-            self._dump_unknown_frame()
-            return
+        self._approach_done = True
 
     def _hold_text_visible(self):
         """左上任务文本区可见扼守关键词 = 局内（比 in_team 模板更稳的局内信号）。
@@ -738,6 +695,19 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                 self._armed = True
             self._fire_skill_slots()
         else:
+            # 00:40 用户实证：站位锁存后本轮绝不回退移动。轮次过渡后 OCR
+            # 抖动（「保护探险家」漏读一拍/「前往目标点」噪声误现）会把
+            # phase 翻回 move，宽限 5 秒过后盲走一步（第 13→14 轮过渡实锤：
+            # 到达确认从 4 秒拖到 9 秒）。锁存后维持 protect 语义原地放宏，
+            # 等文本两拍确认自然回到 arrive 分支；真重开点会复位锁存
+            if getattr(self, '_ever_positioned', False):
+                self._phase = 'protect'
+                if not self._armed:
+                    delay = max(0.0, float(self.config.get('进关延迟秒', 2.0)))
+                    self._next_time = [time.time() + delay] * SLOTS
+                    self._armed = True
+                self._fire_skill_slots()
+                return
             # 未到达：持续前进；每局首个移动拍先做新地图特征识别（80米→专属路线）
             self._phase = 'move'
             if not self._map_route_done and self._try_new_map_route():
@@ -749,6 +719,22 @@ class AutoEndlessHold(DNAOneTimeTask, CommissionsTask, BaseCombatTask):
                 return
             # 12-21 站位锁存：站好位后到达判定没确认也绝不盲走（原地等 OCR）
             if getattr(self, '_new_map_no_move', False):
+                return
+            # 00:06 用户实证修复：移动途中从不读距离 → 文本切换滞后+连续两拍
+            # 确认期间，角色明明已到黄标「到达距离米」内还盲走，冲过防御点
+            # 好远才停。距离达标即提前进入挂机（不等文本）。
+            # 铁律（23:32 回退教训）：只提前、不延后——文本到达路径原样保留，
+            # 距离读不到照旧盲走，绝不把距离当硬门槛
+            d = self._read_protect_distance()
+            if d is not None and d <= float(self.config.get('到达距离米', 4.0)):
+                self.log_info(f'黄标距离 {d:g} 米已 ≤ 到达距离，提前进入挂机（不等文本切换）')
+                self._phase = 'protect'
+                self._ever_positioned = True
+                if not self._armed:
+                    delay = max(0.0, float(self.config.get('进关延迟秒', 2.0)))
+                    self._next_time = [time.time() + delay] * SLOTS
+                    self._armed = True
+                self._fire_skill_slots()
                 return
             self._move_forward()
 
